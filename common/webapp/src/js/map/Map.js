@@ -40,6 +40,7 @@ import {TileLoader} from "./TileLoader";
 import {LowresTileLoader} from "./LowresTileLoader";
 import {reactive} from "vue";
 import {TextureAnimation} from "@/js/map/TextureAnimation";
+import {LodManager} from "./lod/LodManager";
 
 export class Map {
 
@@ -80,6 +81,8 @@ export class Map {
 				lodFactor: 5,
 				lodCount: 3
 			},
+			// set from settings.json when the map has 3D LOD data
+			lod: null,
 			perspectiveView: false,
 			flatView: false,
 			freeFlightView: false,
@@ -103,6 +106,8 @@ export class Map {
 		this.hiresTileManager = null;
 		/** @type {TileManager[]} */
 		this.lowresTileManager = null;
+		/** @type {LodManager | null} */
+		this.lodManager = null;
 	}
 
 	/**
@@ -153,8 +158,17 @@ export class Map {
 									), this.onTileLoad("lowres"), this.onTileUnload("lowres"), this.events);
 								}
 
-                alert(this.events, `Map '${this.data.id}' is loaded.`, "fine");
-            });
+				if (this.data.lod) {
+					const lodManager = new LodManager(`${this.data.mapDataRoot}/lod`, uniforms, this.data.clientDecompression);
+					return lodManager.load()
+						.then(() => this.lodManager = lodManager)
+						.catch(error => {
+							lodManager.dispose();
+							alert(this.events, `LOD data for map '${this.data.id}' failed to load, using lowres: ${error}`, "warning");
+						});
+				}
+            })
+            .then(() => alert(this.events, `Map '${this.data.id}' is loaded.`, "fine"));
 	}
 
 	/**
@@ -202,6 +216,11 @@ export class Map {
 					lodFactor: worldSettings.lowres.lodFactor !== undefined ? worldSettings.lowres.lodFactor : this.data.lowres.lodFactor,
 					lodCount: worldSettings.lowres.lodCount !== undefined ? worldSettings.lowres.lodCount : this.data.lowres.lodCount
 				};
+
+				this.data.lod = worldSettings.lod ? {
+					sectionSize: worldSettings.lod.sectionSize ?? 64,
+					maxLevel: worldSettings.lod.maxLevel ?? 7
+				} : null;
 
 				this.data.perspectiveView = worldSettings.perspectiveView !== undefined ? worldSettings.perspectiveView : this.data.perspectiveView;
 				this.data.flatView = worldSettings.flatView !== undefined ? worldSettings.flatView : this.data.flatView;
@@ -403,6 +422,9 @@ export class Map {
 	}
 
 	unload() {
+		if (this.lodManager) this.lodManager.dispose();
+		this.lodManager = null;
+
 		if (this.hiresTileManager) this.hiresTileManager.unload();
 		this.hiresTileManager = null;
 
