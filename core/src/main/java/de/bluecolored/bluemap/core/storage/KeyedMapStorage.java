@@ -36,6 +36,7 @@ public abstract class KeyedMapStorage implements MapStorage {
     private static final Key CHUNK_STATE_KEY = Key.bluemap("chunk-state");
     private static final Key REGION_STATE_KEY = Key.bluemap("region-state");
     private static final Key SETTINGS_KEY = Key.bluemap("settings");
+    private static final Key LOD_INDEX_KEY = Key.bluemap("lod-index");
     private static final Key TEXTURES_KEY = Key.bluemap("textures");
     private static final Key MARKERS_KEY = Key.bluemap("markers");
     private static final Key PLAYERS_KEY = Key.bluemap("players");
@@ -50,6 +51,16 @@ public abstract class KeyedMapStorage implements MapStorage {
     @Override
     public GridStorage lowresTiles(int lod) {
         return grid(Key.bluemap("lowres/" + lod), Compression.NONE);
+    }
+
+    @Override
+    public GridStorage lodSections(int level) {
+        return grid(Key.bluemap("lod/" + level), Compression.GZIP);
+    }
+
+    @Override
+    public ItemStorage lodIndex() {
+        return item(LOD_INDEX_KEY, Compression.NONE);
     }
 
     @Override

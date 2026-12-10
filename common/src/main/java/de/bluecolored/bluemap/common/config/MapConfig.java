@@ -101,6 +101,8 @@ public class MapConfig implements MapSettings {
     private int lowresTileSize = 500;
     private int lodCount = 3;
     private int lodFactor = 5;
+    private boolean lodEnabled = false;
+    private int lodMaxLevel = 7;
 
     /**
      * parse marker-config by converting it first from hocon to json and then loading it with MarkerGson

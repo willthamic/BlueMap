@@ -33,6 +33,7 @@ import de.bluecolored.bluemap.api.markers.MarkerSet;
 import de.bluecolored.bluemap.core.BlueMap;
 import de.bluecolored.bluemap.core.logger.Logger;
 import de.bluecolored.bluemap.core.map.hires.HiresModelManager;
+import de.bluecolored.bluemap.core.map.lod.LodManager;
 import de.bluecolored.bluemap.core.map.lowres.LowresTileManager;
 import de.bluecolored.bluemap.core.map.renderstate.MapChunkState;
 import de.bluecolored.bluemap.core.map.renderstate.MapRegionState;
@@ -44,6 +45,7 @@ import de.bluecolored.bluemap.core.storage.compression.CompressedInputStream;
 import de.bluecolored.bluemap.core.util.Grid;
 import de.bluecolored.bluemap.core.world.World;
 import lombok.AccessLevel;
+import de.bluecolored.bluemap.core.util.math.Color;
 import lombok.Getter;
 import lombok.Setter;
 import org.jetbrains.annotations.Nullable;
@@ -82,6 +84,8 @@ public class BmMap {
 
     private final HiresModelManager hiresModelManager;
     private final LowresTileManager lowresTileManager;
+    @Nullable private final LodManager lodManager;
+    private final TileMetaConsumer tileMetaConsumer;
 
     private final ConcurrentHashMap<String, MarkerSet> markerSets;
 
@@ -127,6 +131,25 @@ public class BmMap {
                 settings.getLodFactor()
         );
 
+        this.lodManager = settings.isLodEnabled() ?
+                new LodManager(storage, Math.max(0, Math.min(12, settings.getLodMaxLevel()))) : null;
+        this.tileMetaConsumer = lodManager == null ? lowresTileManager : new TileMetaConsumer() {
+            @Override
+            public void set(int x, int z, Color color, int height, int blockLight) {
+                lowresTileManager.set(x, z, color, height, blockLight);
+            }
+
+            @Override
+            public boolean wantsColumns() {
+                return true;
+            }
+
+            @Override
+            public void setColumn(int x, int z, int[] runs) {
+                lodManager.setColumn(x, z, runs);
+            }
+        };
+
         this.tileFilter = t -> true;
 
         this.markerSets = new ConcurrentHashMap<>();
@@ -144,7 +167,7 @@ public class BmMap {
 
         long start = System.nanoTime();
 
-        hiresModelManager.render(tile, lowresTileManager, mapSettings.isSaveHiresLayer());
+        hiresModelManager.render(tile, tileMetaConsumer, mapSettings.isSaveHiresLayer());
 
         long end = System.nanoTime();
         long delta = end - start;
@@ -154,7 +177,7 @@ public class BmMap {
     }
 
     public void unrenderTile(Vector2i tile) {
-        hiresModelManager.unrender(tile, lowresTileManager);
+        hiresModelManager.unrender(tile, tileMetaConsumer);
     }
 
     public synchronized void saveDebounced() {
@@ -180,6 +203,7 @@ public class BmMap {
         }
 
         lowresTileManager.save();
+        if (lodManager != null) lodManager.save();
         mapTileState.save();
         mapChunkState.save();
         mapRegionState.save();

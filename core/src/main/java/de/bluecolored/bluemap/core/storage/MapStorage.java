@@ -40,6 +40,16 @@ public interface MapStorage {
     GridStorage lowresTiles(int lod);
 
     /**
+     * Returns the {@link GridStorage} holding the maps 3D LOD sections of the given level
+     */
+    GridStorage lodSections(int level);
+
+    /**
+     * Returns the {@link ItemStorage} holding the index of existing LOD sections
+     */
+    ItemStorage lodIndex();
+
+    /**
      * Returns a {@link GridStorage} for the tile-state (meta-) data of this map
      */
     GridStorage tileState();

@@ -46,6 +46,7 @@ public class FileMapStorage implements MapStorage {
     private static final String TILES_PATH = "tiles";
     private static final String RENDER_STATE_PATH = "rstate";
     private static final String LIVE_PATH = "live";
+    private static final String LOD_PATH = "lod";
 
     private final Path root;
     private final Compression compression;
@@ -53,6 +54,7 @@ public class FileMapStorage implements MapStorage {
 
     private final GridStorage hiresGridStorage;
     private final LoadingCache<Integer, GridStorage> lowresGridStorages;
+    private final LoadingCache<Integer, GridStorage> lodGridStorages;
     private final GridStorage tileStateStorage;
     private final GridStorage chunkStateStorage;
     private final GridStorage regionStateStorage;
@@ -73,6 +75,13 @@ public class FileMapStorage implements MapStorage {
                 root.resolve(TILES_PATH).resolve(String.valueOf(lod)),
                 ".png",
                 Compression.NONE,
+                atomic
+        ));
+
+        this.lodGridStorages = Caches.build(level -> new FileGridStorage(
+                root.resolve(LOD_PATH).resolve(String.valueOf(level)),
+                ".lod" + Compression.GZIP.getFileSuffix(),
+                Compression.GZIP,
                 atomic
         ));
 
@@ -107,6 +116,16 @@ public class FileMapStorage implements MapStorage {
     @Override
     public GridStorage lowresTiles(int lod) {
         return lowresGridStorages.get(lod);
+    }
+
+    @Override
+    public GridStorage lodSections(int level) {
+        return lodGridStorages.get(level);
+    }
+
+    @Override
+    public ItemStorage lodIndex() {
+        return new FileItemStorage(root.resolve(LOD_PATH).resolve("index.json"), Compression.NONE, atomic);
     }
 
     @Override

@@ -65,6 +65,14 @@ public class MapSettingsSerializer implements JsonSerializer<BmMap> {
         lowres.add("lodCount", context.serialize(lowresTileManager.getLodCount()));
         root.add("lowres", lowres);
 
+        // lod (only present when enabled)
+        if (map.getLodManager() != null) {
+            JsonObject lod = new JsonObject();
+            lod.addProperty("sectionSize", 64);
+            lod.addProperty("maxLevel", map.getLodManager().getMaxLevel());
+            root.add("lod", lod);
+        }
+
         // startPos
         root.add("startPos", context.serialize(map.getMapSettings().getStartPos()));
 
