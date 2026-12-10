@@ -49,6 +49,20 @@ public interface MapSettings extends RenderSettings {
 
     int getLodFactor();
 
+    /**
+     * Whether to build 3D LOD sections (see {@code core.map.lod}) during renders.
+     */
+    default boolean isLodEnabled() {
+        return false;
+    }
+
+    /**
+     * The coarsest LOD level: one column per 2^level blocks, sections of 64 * 2^level blocks.
+     */
+    default int getLodMaxLevel() {
+        return 7;
+    }
+
     float getSkyLight();
 
     boolean isEnablePerspectiveView();

@@ -27,6 +27,8 @@ package de.bluecolored.bluemap.core.map.hires.block;
 import com.flowpowered.math.vector.Vector3i;
 import de.bluecolored.bluemap.core.map.TextureGallery;
 import de.bluecolored.bluemap.core.map.TileMetaConsumer;
+import de.bluecolored.bluemap.core.map.lod.LodBlockColors;
+import de.bluecolored.bluemap.core.map.lod.LodColumnBuilder;
 import de.bluecolored.bluemap.core.map.hires.RenderPass;
 import de.bluecolored.bluemap.core.map.hires.RenderSettings;
 import de.bluecolored.bluemap.core.map.hires.TileModelView;
@@ -39,14 +41,19 @@ import de.bluecolored.bluemap.core.world.block.BlockNeighborhood;
 
 public class BlockRenderPass implements RenderPass {
 
+    private static final int FULL_LIGHT = 15 << 4;
+
     private final ResourcePack resourcePack;
     private final RenderSettings renderSettings;
     private final BlockStateModelRenderer blockRenderer;
+    private final LodBlockColors lodColors;
+    private final LodColumnBuilder lodColumn = new LodColumnBuilder();
 
     public BlockRenderPass(ResourcePack resourcePack, TextureGallery textureGallery, RenderSettings renderSettings) {
         this.resourcePack = resourcePack;
         this.renderSettings = renderSettings;
         this.blockRenderer = new BlockStateModelRenderer(resourcePack, textureGallery, renderSettings);
+        this.lodColors = new LodBlockColors(resourcePack);
     }
 
     @Override
@@ -55,6 +62,8 @@ public class BlockRenderPass implements RenderPass {
         double topBlockLight;
         Color columnColor = new Color(), blockColor = new Color();
         BlockNeighborhood block = new BlockNeighborhood(new Block(world, 0, 0, 0), resourcePack, renderSettings, world.getDimensionType());
+        boolean lod = tileMetaConsumer.wantsColumns();
+        boolean fillCaves = world.getDimensionType().hasSkylight();
 
         int x, y, z;
         for (x = modelMin.getX(); x <= modelMax.getX(); x++) {
@@ -64,6 +73,8 @@ public class BlockRenderPass implements RenderPass {
                 topBlockLight = 0;
 
                 columnColor.set(0, 0, 0, 0, true);
+                lodColumn.reset();
+                lodColors.startColumn();
 
                 if (renderSettings.isInsideRenderBoundaries(x, z)) {
                     Chunk chunk = world.getChunkAtBlock(x, z);
@@ -72,6 +83,20 @@ public class BlockRenderPass implements RenderPass {
 
                     for (y = maxY; y >= minY; y--) {
                         block.set(x, y, z);
+
+                        // LOD column: every block, independent of render bounds and top-only culling below
+                        if (lod) {
+                            if (block.isInsideRenderBounds()) {
+                                var light = block.getLightData();
+                                int packedLight = (light.getSkyLight() << 4) | light.getBlockLight();
+                                int color = lodColors.color(block);
+                                boolean sealed = color == 0 && fillCaves && light.getSkyLight() == 0;
+                                lodColumn.add(y, color, packedLight, sealed);
+                            } else {
+                                lodColumn.add(y, 0, FULL_LIGHT, false);
+                            }
+                        }
+
                         if (!block.isInsideRenderBounds()) continue;
 
                         model.initialize();
@@ -90,6 +115,7 @@ public class BlockRenderPass implements RenderPass {
                             columnColor.underlay(blockColor.premultiplied());
                         }
 
+                        // top-only maps stop here, so their LOD columns end at the first opaque block
                         if (renderSettings.isRenderTopOnly() && blockColor.a > 0.999 && block.getProperties().isCulling())
                             break;
                     }
@@ -99,6 +125,7 @@ public class BlockRenderPass implements RenderPass {
                     maxHeight = 0;
 
                 tileMetaConsumer.set(x, z, columnColor, maxHeight, (int) topBlockLight);
+                if (lod) tileMetaConsumer.setColumn(x, z, lodColumn.build());
             }
         }
     }

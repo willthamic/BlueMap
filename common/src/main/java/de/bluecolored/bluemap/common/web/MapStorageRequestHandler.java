@@ -47,6 +47,7 @@ import java.util.regex.Pattern;
 public class MapStorageRequestHandler implements HttpRequestHandler {
 
     private static final Pattern TILE_PATTERN = Pattern.compile("tiles/([\\d/]+)/x(-?[\\d/]+)z(-?[\\d/]+).*");
+    private static final Pattern LOD_PATTERN = Pattern.compile("lod/(\\d+)/x(-?[\\d/]+)z(-?[\\d/]+).*");
 
     private @NonNull MapStorage mapStorage;
 
@@ -82,12 +83,28 @@ public class MapStorageRequestHandler implements HttpRequestHandler {
                 return StreamUtil.closeOnError(in, data -> writeToResponse(data, response, request, requestGzipped));
             }
 
+            // provide LOD sections
+            Matcher lodMatcher = LOD_PATTERN.matcher(path);
+            if (lodMatcher.matches()) {
+                int level = Integer.parseInt(lodMatcher.group(1));
+                int x = Integer.parseInt(lodMatcher.group(2).replace("/", ""));
+                int z = Integer.parseInt(lodMatcher.group(3).replace("/", ""));
+
+                CompressedInputStream in = mapStorage.lodSections(level).read(x, z);
+                if (in == null) return new HttpResponse(HttpStatusCode.NO_CONTENT);
+
+                HttpResponse response = new HttpResponse(HttpStatusCode.OK);
+                response.setHeader("Content-Type", "application/octet-stream");
+                return StreamUtil.closeOnError(in, data -> writeToResponse(data, response, request, requestGzipped));
+            }
+
             // provide meta-data
             CompressedInputStream in = switch (path) {
                 case "settings.json" -> mapStorage.settings().read();
                 case "textures.json" -> mapStorage.textures().read();
                 case "live/markers.json" -> mapStorage.markers().read();
                 case "live/players.json" -> mapStorage.players().read();
+                case "lod/index.json" -> mapStorage.lodIndex().read();
                 default -> path.startsWith("assets/") ? mapStorage.asset(path.substring(7)).read() : null;
             };
             if (in != null){

@@ -31,4 +31,16 @@ public interface TileMetaConsumer {
 
     void set(int x, int z, Color color, int height, int blockLight);
 
+    /**
+     * Whether {@link #setColumn} wants LOD column data. Render passes only build it when this is true.
+     */
+    default boolean wantsColumns() {
+        return false;
+    }
+
+    /**
+     * Receives the LOD runs of one column (see {@code LodColumnBuilder}), null for an empty column.
+     */
+    default void setColumn(int x, int z, int[] runs) {}
+
 }

@@ -111,9 +111,11 @@ public class HiresModelManager {
         }
 
         Color color = new Color();
-        tileGrid.forEachIntersecting(tile, Grid.UNIT, (x, z) ->
-                tileMetaConsumer.set(x, z, color, 0, 0)
-        );
+        boolean columns = tileMetaConsumer.wantsColumns();
+        tileGrid.forEachIntersecting(tile, Grid.UNIT, (x, z) -> {
+            tileMetaConsumer.set(x, z, color, 0, 0);
+            if (columns) tileMetaConsumer.setColumn(x, z, null);
+        });
     }
 
     public void addTileUpdateListener(Consumer<Vector2i> listener) {
