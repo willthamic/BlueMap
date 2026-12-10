@@ -1,0 +1,330 @@
+/*
+ * This file is part of BlueMap, licensed under the MIT License (MIT).
+ *
+ * Copyright (c) Blue (Lukas Rieger) <https://bluecolored.de>
+ * Copyright (c) contributors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+import {
+	Box3,
+	BufferAttribute,
+	BufferGeometry,
+	FrontSide,
+	Frustum,
+	MathUtils,
+	Matrix4,
+	Mesh,
+	Scene,
+	ShaderMaterial,
+	Sphere,
+	Vector3
+} from "three";
+import {pathFromCoords} from "../../util/Utils";
+import {LOD_FRAGMENT_SHADER, LOD_VERTEX_SHADER} from "./LodShader";
+
+const WORKER_COUNT = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
+const MAX_INFLIGHT = WORKER_COUNT * 3;
+const UPLOAD_BUDGET_MS = 4;
+const CACHE_LIMIT = 2500;
+const GPU_BUDGET = 300e6;
+
+/**
+ * Distant Horizons style terrain: 64x64 column sections in a quadtree of levels (level L has one column per 2^L
+ * blocks), fetched and meshed in workers, picked per frame by projected size on screen.
+ */
+export class LodManager {
+
+	/**
+	 * @param dataUrl {string} the map's lod folder
+	 * @param uniforms {object} the map viewer's shared uniforms
+	 * @param clientDecompression {boolean}
+	 * @param onChange {function} called when new geometry is ready to be drawn
+	 */
+	constructor(dataUrl, uniforms, clientDecompression, onChange = () => {}) {
+		this.dataUrl = dataUrl;
+		this.clientDecompression = clientDecompression;
+		this.onChange = onChange;
+
+		// pixels on screen per column before a finer level is used
+		this.errorThreshold = 1.5;
+
+		this.scene = new Scene();
+		this.scene.autoUpdate = false;
+		this.material = new ShaderMaterial({
+			uniforms: uniforms,
+			vertexShader: LOD_VERTEX_SHADER,
+			fragmentShader: LOD_FRAGMENT_SHADER,
+			side: FrontSide,
+			depthWrite: true,
+			depthTest: true,
+		});
+
+		this.sectionSize = 64;
+		this.roots = [];
+		this.exists = new Set();
+		this.loaded = false;
+
+		// key -> { state: "queued"|"loading"|"ready"|"empty", node, mesh, lastUsed, gpuBytes }
+		this.sections = new Map();
+		this.queue = new Map();
+		this.ready = [];
+		this.inflight = 0;
+		this.gpuBytes = 0;
+		this.frame = 0;
+
+		this.pending = new Map();
+		this.nextId = 1;
+		this.workers = [];
+		for (let i = 0; i < WORKER_COUNT; i++) {
+			const worker = new Worker(new URL("./lod.worker.js", import.meta.url));
+			worker.onmessage = this.onWorkerMessage;
+			this.workers.push(worker);
+		}
+
+		this.frustum = new Frustum();
+		this.projScreen = new Matrix4();
+		this.box = new Box3();
+		this.tmp = new Vector3();
+		this.cameraPos = new Vector3();
+	}
+
+	/**
+	 * @returns {Promise<void>}
+	 */
+	async load() {
+		const res = await fetch(this.dataUrl + "/index.json", {cache: "no-cache"});
+		if (!res.ok) throw new Error(`Failed to load the LOD index (${res.status})`);
+		const index = await res.json();
+
+		this.sectionSize = index.section;
+		let maxLevel = -1;
+		for (const level of index.levels) {
+			if (level.sections.length) maxLevel = Math.max(maxLevel, level.level);
+			for (const [x, z] of level.sections) this.exists.add(`${level.level}/${x}/${z}`);
+		}
+		if (maxLevel >= 0) {
+			this.roots = index.levels.find(l => l.level === maxLevel).sections.map(([x, z]) => ({L: maxLevel, x, z}));
+		}
+		this.loaded = true;
+	}
+
+	onWorkerMessage = event => {
+		const job = this.pending.get(event.data.id);
+		this.pending.delete(event.data.id);
+		this.inflight--;
+
+		const section = this.sections.get(job.key);
+		if (!section) return;
+		if (!event.data.ok) {
+			console.warn("LOD section failed:", event.data.error);
+			section.state = "empty";
+			return;
+		}
+		this.ready.push({section, result: event.data});
+		this.onChange();
+	}
+
+	/**
+	 * Picks the sections to draw for this camera, loads missing ones and uploads finished ones.
+	 * @param camera {PerspectiveCamera} already shifted by (-shiftX, -shiftZ), like the scene will be
+	 * @param shiftX {number}
+	 * @param shiftZ {number}
+	 * @param screenHeight {number} drawing buffer height in pixels
+	 */
+	update(camera, shiftX, shiftZ, screenHeight) {
+		if (!this.loaded) return;
+		this.frame++;
+
+		this.cameraPos.set(camera.position.x + shiftX, camera.position.y, camera.position.z + shiftZ);
+		this.pxPerUnit = screenHeight / (2 * Math.tan(MathUtils.DEG2RAD * camera.fov / 2));
+		this.shiftX = shiftX;
+		this.shiftZ = shiftZ;
+		camera.updateMatrixWorld();
+		this.projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+		this.frustum.setFromProjectionMatrix(this.projScreen);
+
+		const drawn = [];
+		for (const root of this.roots) this.visit(root, drawn);
+		for (const section of this.sections.values()) {
+			if (section.mesh) section.mesh.visible = false;
+		}
+		for (const section of drawn) section.mesh.visible = true;
+
+		this.pump();
+		this.upload();
+		this.evict();
+
+		this.scene.position.set(-shiftX, 0, -shiftZ);
+		this.scene.updateMatrixWorld(true);
+	}
+
+	key(node) {
+		return `${node.L}/${node.x}/${node.z}`;
+	}
+
+	/**
+	 * Collects what to draw for this node into out. Returns false if the node has nothing to show yet,
+	 * so the parent draws itself instead of leaving a hole.
+	 */
+	visit(node, out) {
+		const size = this.sectionSize << node.L;
+		const x0 = node.x * size, z0 = node.z * size;
+
+		this.box.min.set(x0 - this.shiftX, -64, z0 - this.shiftZ);
+		this.box.max.set(x0 + size - this.shiftX, 320, z0 + size - this.shiftZ);
+		const c = this.cameraPos;
+		const px = Math.max(x0, Math.min(c.x, x0 + size));
+		const pz = Math.max(z0, Math.min(c.z, z0 + size));
+		const py = Math.max(0, Math.min(c.y, 128));
+		const dist = Math.max(1, this.tmp.set(px - c.x, py - c.y, pz - c.z).length());
+
+		if (!this.frustum.intersectsBox(this.box)) {
+			// off-screen: keep the coarse node around for when the camera turns, but don't refine
+			this.request(node, node.L * 1e4 - dist).lastUsed = this.frame;
+			return true;
+		}
+
+		const error = (1 << node.L) * this.pxPerUnit / dist;
+		if (node.L > 0 && error > this.errorThreshold) {
+			const sub = [];
+			let all = true, any = false;
+			for (let dz = 0; dz < 2; dz++) for (let dx = 0; dx < 2; dx++) {
+				const child = {L: node.L - 1, x: node.x * 2 + dx, z: node.z * 2 + dz};
+				if (!this.exists.has(this.key(child))) continue;
+				any = true;
+				all = this.visit(child, sub) && all;
+			}
+			if (any && all) {
+				out.push(...sub);
+				return true;
+			}
+		}
+
+		const section = this.request(node, 1e6 + node.L * 1e4 - dist);
+		section.lastUsed = this.frame;
+		if (section.state === "ready") {
+			out.push(section);
+			return true;
+		}
+		return section.state === "empty";
+	}
+
+	request(node, priority) {
+		const key = this.key(node);
+		let section = this.sections.get(key);
+		if (!section) {
+			section = {state: "queued", node, lastUsed: 0};
+			this.sections.set(key, section);
+		}
+		if (section.state === "queued") this.queue.set(key, Math.max(this.queue.get(key) ?? -Infinity, priority));
+		return section;
+	}
+
+	pump() {
+		if (this.inflight >= MAX_INFLIGHT || !this.queue.size) return;
+		const order = [...this.queue.entries()].sort((a, b) => b[1] - a[1]);
+		for (const [key] of order) {
+			if (this.inflight >= MAX_INFLIGHT) break;
+			this.queue.delete(key);
+			const section = this.sections.get(key);
+			if (!section || section.state !== "queued") continue;
+			section.state = "loading";
+			const id = this.nextId++;
+			this.pending.set(id, {key});
+			this.inflight++;
+			const {L, x, z} = section.node;
+			const url = `${this.dataUrl}/${L}/${pathFromCoords(x, z)}.lod` + (this.clientDecompression ? ".gz" : "");
+			this.workers[id % this.workers.length].postMessage({id, url: new URL(url, location.href).href});
+		}
+	}
+
+	upload() {
+		const t0 = performance.now();
+		while (this.ready.length && performance.now() - t0 < UPLOAD_BUDGET_MS) {
+			const {section, result} = this.ready.shift();
+			if (this.sections.get(this.key(section.node)) !== section) continue;
+			if (!result.quads) {
+				section.state = "empty";
+				continue;
+			}
+
+			const geometry = new BufferGeometry();
+			geometry.setAttribute("position", new BufferAttribute(result.pos, 3));
+			geometry.setAttribute("lodColor", new BufferAttribute(result.col, 4, true));
+			geometry.setAttribute("lodLight", new BufferAttribute(result.light, 2));
+			geometry.setIndex(new BufferAttribute(result.idx, 1));
+			const S = this.sectionSize;
+			geometry.boundingBox = new Box3(new Vector3(0, result.minY, 0), new Vector3(S, result.maxY, S));
+			geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
+
+			const {L, x, z} = section.node;
+			const scale = 1 << L;
+			const mesh = new Mesh(geometry, this.material);
+			mesh.position.set(x * S * scale, 0, z * S * scale);
+			mesh.scale.set(scale, 1, scale);
+			mesh.matrixAutoUpdate = false;
+			mesh.updateMatrix();
+			mesh.visible = false;
+			this.scene.add(mesh);
+
+			section.mesh = mesh;
+			section.state = "ready";
+			section.gpuBytes = result.pos.byteLength + result.col.byteLength + result.light.byteLength + result.idx.byteLength;
+			this.gpuBytes += section.gpuBytes;
+		}
+	}
+
+	evict() {
+		if (this.sections.size <= CACHE_LIMIT && this.gpuBytes <= GPU_BUDGET) return;
+		const old = [...this.sections.entries()]
+			.filter(([, s]) => s.state === "ready" || s.state === "empty")
+			.sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+		for (const [key, section] of old) {
+			if (this.sections.size <= CACHE_LIMIT * 0.9 && this.gpuBytes <= GPU_BUDGET * 0.9) break;
+			if (section.lastUsed >= this.frame - 2) break;
+			this.removeSection(key, section);
+		}
+	}
+
+	removeSection(key, section) {
+		if (section.mesh) {
+			this.scene.remove(section.mesh);
+			section.mesh.geometry.dispose();
+			this.gpuBytes -= section.gpuBytes;
+		}
+		this.sections.delete(key);
+		this.queue.delete(key);
+	}
+
+	/**
+	 * @returns {boolean} true while sections are still loading
+	 */
+	get busy() {
+		return this.queue.size > 0 || this.inflight > 0 || this.ready.length > 0;
+	}
+
+	dispose() {
+		for (const [key, section] of [...this.sections.entries()]) this.removeSection(key, section);
+		for (const worker of this.workers) worker.terminate();
+		this.workers = [];
+		this.material.dispose();
+	}
+
+}

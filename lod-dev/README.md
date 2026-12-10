@@ -30,7 +30,18 @@ results: `notes/lod-engine.md`. This folder is dev scaffolding for the `lod` bra
   - A `"lod"` block in the map's `settings.json` when LOD is enabled.
 - Web: `MapStorageRequestHandler` serves `lod/<L>/x..z..` and `lod/index.json`.
 
-**M2 viewer: not started.**
+**M2 viewer: working in the perspective and free-flight views.**
+
+- `common/webapp/src/js/map/lod/`: `LodManager` (index, quadtree selection by projected size, worker pool, upload
+  budget, LRU and GPU-memory eviction), `lod.worker.js` (fetch, gunzip if needed, mesh), `LodShader` (BlueMap's
+  sun/ambient light model, hires discard).
+- `Map.js` reads the `lod` block from `settings.json` and loads `lod/index.json`. If that fails it falls back to lowres.
+- `MapViewer.render()` draws the LOD scene instead of lowres when the camera is fully perspective. Flat view and the
+  transition into it still use lowres, which keeps loading as before (clicks and `terrainHeightAt` use it too).
+- LOD, hires and markers share a far plane of 1e6 while LOD is drawn, so their depths compare; the log depth buffer
+  covers it.
+- The integrated webserver already serves `lod/<L>/x../z...lod` through `MapStorageRequestHandler`, gzip encoded.
+  With client decompression on (static hosting) the viewer requests `.lod.gz` and inflates it in the worker.
 
 ## Test render (2026-12-10)
 
@@ -63,10 +74,10 @@ Spike fixes for 26.x worlds, found on this test:
 
 ## Next steps
 
-1. Check whether the integrated webserver serves file storage maps through `MapStorageRequestHandler` or
-   straight from disk. If straight from disk, `.lod` requests need the same `.gz` handling as `.prbm`.
-2. M2: port the spike viewer into `common/webapp/src/js/map/lod/` and draw it in `MapViewer.render()` where the
-   lowres loop is. See `notes/lod-integration.md` section 5.
+1. Try it on a real GPU and a phone (screenshots so far are from software rendering).
+2. M2 leftovers: a quality setting (reuse the lowres distance slider for `errorThreshold`), clicks and popups on LOD
+   terrain, revalidating LOD sections in `clearTileCache`, and the seam where flat LOD water meets textured hires water.
+3. M3: SQL storage and `sql.php`, purge and delete, config docs, neighbour border updates under incremental renders.
 
 ## Things to double-check
 

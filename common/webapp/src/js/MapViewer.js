@@ -357,9 +357,19 @@ export class MapViewer {
 			}
 			this.camera.updateProjectionMatrix();
 
+			// 3D LOD replaces lowres in the perspective and free-flight views. One far plane for LOD, hires and
+			// markers keeps their depth comparable; the logarithmic depth buffer has the precision for it.
+			const useLod = this.map.lodManager && this.camera.ortho === 0;
+			if (useLod) {
+				this.camera.far = 1000000;
+				this.camera.updateProjectionMatrix();
+				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.height);
+				this.renderer.render(this.map.lodManager.scene, this.camera);
+			}
+
 			// render lowres
 			const highestLod = this.map.lowresTileManager.length - 1;
-			for (let i = this.map.lowresTileManager.length - 1; i >= 0; i--) {
+			for (let i = this.map.lowresTileManager.length - 1; !useLod && i >= 0; i--) {
 				if (i === highestLod || this.controlsManager.distance < 1000 * Math.pow(this.map.data.lowres.lodFactor, i + 1)) {
 					let scenePos = this.map.lowresTileManager[i].scene.position;
 					scenePos.x = -sX;
@@ -376,7 +386,7 @@ export class MapViewer {
 				}
 			}
 
-			this.camera.far = cameraFar; // reset far clipping
+			if (!useLod) this.camera.far = cameraFar; // reset far clipping
 
 			// render hires
 			if (this.controlsManager.distance < 1000) {
@@ -386,6 +396,8 @@ export class MapViewer {
 				scenePos.z = -sZ;
 				this.renderer.render(this.map.hiresTileManager.sceneParent, this.camera);
 			}
+
+			this.camera.far = cameraFar;
 
 			// shift back
 			this.camera.position.x += sX;
@@ -424,6 +436,7 @@ export class MapViewer {
 					this.data.uniforms.hiresTileMap.value.map = map.hiresTileManager.tileMap.texture;
 					this.data.uniforms.hiresTileMap.value.scale.set(map.data.hires.tileSize.x, map.data.hires.tileSize.z);
 					this.data.uniforms.hiresTileMap.value.translate.set(map.data.hires.translate.x, map.data.hires.translate.z);
+					if (map.lodManager) map.lodManager.onChange = this.redraw;
 
 					setTimeout(this.updateLoadedMapArea);
 
