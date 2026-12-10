@@ -11,7 +11,7 @@ results: `notes/lod-engine.md`. This folder is dev scaffolding for the `lod` bra
 
 ## Status
 
-**M1 server side: written, never compiled.** The machine it was written on had no JDK 25.
+**M1 server side: builds, tested, renders.** See "Test render" below.
 
 - `core/.../map/lod/`
   - `LodColumnBuilder`: column runs, ported from `extract.mjs`.
@@ -32,19 +32,40 @@ results: `notes/lod-engine.md`. This folder is dev scaffolding for the `lod` bra
 
 **M2 viewer: not started.**
 
+## Test render (2026-12-10)
+
+19 region files from Will's Paper 26.3 server (19,399 full chunks), CLI on 4 cores, 26.4 client jar.
+
+|  | BlueMap CLI, LOD on | BlueMap CLI, LOD off | JS spike |
+| --- | --- | --- | --- |
+| time | 580 s | 544 s | 45 s |
+| L0 sections | 1216, 14.2 MB |  | 1216, 15.4 MB |
+| L1 / L2 / L3 | 2.4 / 0.8 / 0.25 MB |  | 2.4 / 0.85 / 0.27 MB |
+
+LOD adds about 6% to render time (one run each). The spike viewer shows both outputs almost identically. Visible
+differences: the Java side drops glass panes and other thin blocks (the spike keeps them as stripes), and its leaf
+colors are a little more even.
+
+- Unit tests: `core/src/test/.../lod/LodSpikeParityTest` checks `LodColumnBuilder` and `LodMerge` against cases made
+  by the spike's own code (`spike/tools/fixtures.mjs` writes `core/src/test/resources/lod/spike-fixtures.json`).
+  Rerun the script after changing either side.
+- Viewer: `viewer/index.html?data=<map>/lod&layout=bluemap` reads BlueMap's output directly.
+- The build needs the `api` submodule (`git submodule update --init`). Gradle configures every platform, and forge
+  needs launchermeta.mojang.com; where that is blocked, comment out the other `implementation(...)` lines in
+  `settings.gradle.kts` locally and build `:cli:shadowJar`.
+
+Spike fixes for 26.x worlds, found on this test:
+- Block palettes are a plain name or `{id, properties}` since 1.21.5, not `{Name, Properties}`. The spike skipped
+  92% of chunks because of it.
+- Paper (Moonrise/Starlight) writes `isLightOn: 0` but still saves SkyLight. The spike now trusts the arrays, so caves
+  get filled; that cut L0 from 56 MB to 15 MB.
+- Biome colors in the jar are `"#rrggbb"` strings now (water rendered black).
+
 ## Next steps
 
-1. Build with JDK 25 (`./gradlew :cli:shadowJar` or the build task the CI uses) and fix compile errors.
-2. Unit-test `LodMerge` and `LodColumnBuilder` against the JS on the same input. Port small cases from
-   `extract.mjs` by hand, or dump JSON from it.
-3. Render a test world with the CLI and `lod-enabled: true` in the map config. The output goes to
-   `<webroot>/maps/<id>/lod/<L>/x../z...lod.gz` plus `lod/index.json`.
-4. Point a copy of `spike/viewer` at that output. Its fetch URL is `${DATA}/${L}/${sx}_${sz}.bin.gz` and needs to
-   become BlueMap's split-digit path (see `pathFromCoords` in `common/webapp/src/js/util/Utils.js`). Compare it
-   against `extract.mjs` output for the same world: look, KB per section, and render time with LOD on and off.
-5. Check whether the integrated webserver serves file storage maps through `MapStorageRequestHandler` or
+1. Check whether the integrated webserver serves file storage maps through `MapStorageRequestHandler` or
    straight from disk. If straight from disk, `.lod` requests need the same `.gz` handling as `.prbm`.
-6. M2: port the spike viewer into `common/webapp/src/js/map/lod/` and draw it in `MapViewer.render()` where the
+2. M2: port the spike viewer into `common/webapp/src/js/map/lod/` and draw it in `MapViewer.render()` where the
    lowres loop is. See `notes/lod-integration.md` section 5.
 
 ## Things to double-check
@@ -53,4 +74,6 @@ results: `notes/lod-engine.md`. This folder is dev scaffolding for the `lod` bra
   or thin blocks below 25% coverage are dropped.
 - Enclosed air with sky light 0 is filled in dimensions with skylight, the same as the spike's sealed-cave rule.
 - On `render-top-only` maps the LOD column stops at the first opaque block, along with the hires loop.
-- Every block now also does a color cache lookup and a light read. Measure the render time cost.
+- Every block now also does a color cache lookup and a light read: about 6% on the test world.
+- Sealed air that comes after an open gap still extends the run above it, across the gap (same as the spike).
+  Rare, but it can bridge a ravine over a cave.

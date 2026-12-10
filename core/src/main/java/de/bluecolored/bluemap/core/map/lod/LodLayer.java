@@ -33,6 +33,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -150,7 +151,7 @@ public class LodLayer {
                 if (empty) {
                     storage.delete(section.getX(), section.getZ());
                 } else {
-                    storage.write(section.getX(), section.getZ(), out -> section.write(out, level, this::existing));
+                    storage.write(section.getX(), section.getZ(), (OutputStream out) -> section.write(out, level, this::existing));
                 }
             }
         } catch (IOException ex) {

@@ -110,9 +110,12 @@ function processChunk(nbt, cx, cz) {
     for (const s of sections) {
         const bs = s.block_states;
         if (!bs || !bs.palette) continue;
-        const pal = bs.palette.map(e => nameToColor.get(e.Name) ?? 0);
+        // palette entries: {Name, Properties} up to 1.21.4; since then a plain name or {id, properties}, and a
+        // mixed list stores plain names as {"": name}
+        const names = bs.palette.map(e => typeof e === "string" ? e : e.Name ?? e.id ?? e[""]);
+        const pal = names.map(n => nameToColor.get(n) ?? 0);
         if (pal.every(c => c === 0)) continue;
-        const palTint = bs.palette.map(e => nameToTint.get(e.Name) ?? 0);
+        const palTint = names.map(n => nameToTint.get(n) ?? 0);
         const out = new Uint32Array(4096);
         let tints = null;
         if (pal.length === 1 || !bs.data) {
@@ -147,12 +150,14 @@ function processChunk(nbt, cx, cz) {
     const skyByY = new Map(sections.filter(s => s.SkyLight).map(s => [s.Y, s.SkyLight]));
     const minSkyY = Math.min(...skyByY.keys());
     const blockByY = new Map(sections.filter(s => s.BlockLight).map(s => [s.Y, s.BlockLight]));
+    // Paper (Moonrise/Starlight) saves isLightOn as false but still writes SkyLight, so trust the arrays instead
+    const hasLight = skyByY.size > 0;
     const nib = (arr, i) => { const v = arr[i >> 1] & 255; return (i & 1) ? (v >> 4) : (v & 15); };
     // packed light of the block at y: sky << 4 | block
     const lightAt = (y, lx, lz) => {
         const sy = Math.floor(y / 16), i = ((y - sy * 16) << 8) | (lz << 4) | lx;
         const sk = skyByY.get(sy), bl = blockByY.get(sy);
-        const sky = sk ? nib(sk, i) : (!nbt.isLightOn || !skyByY.size) ? 15 : sy < minSkyY ? 0 : 15;
+        const sky = sk ? nib(sk, i) : !hasLight ? 15 : sy < minSkyY ? 0 : 15;
         return (sky << 4) | (bl ? nib(bl, i) : 0);
     };
     // sealed air (sky light 0) below the surface is treated as solid: hidden caves would only add geometry
@@ -160,7 +165,7 @@ function processChunk(nbt, cx, cz) {
         if (!FILL_CAVES) return false;
         const sk = skyByY.get(sy);
         // light-less sections below the lit ones are fully dark, above them fully sky-lit
-        if (!sk) return nbt.isLightOn && skyByY.size > 0 && sy < minSkyY;
+        if (!sk) return hasLight && sy < minSkyY;
         const v = sk[i >> 1] & 255;
         return ((i & 1) ? (v >> 4) : (v & 15)) === 0;
     };

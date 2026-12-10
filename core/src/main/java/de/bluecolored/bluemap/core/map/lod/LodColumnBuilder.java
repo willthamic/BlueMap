@@ -63,13 +63,11 @@ public class LodColumnBuilder {
      * @param sealed true if this is enclosed air that should be filled (cave below the surface)
      */
     public void add(int y, int color, int light, boolean sealed) {
-        // this block is right below the last run: it provides that run's light below
-        if (length > 0 && runs[length - RUN + 1] == y + 1) runs[length - 1] = light;
-
         if (color == 0) {
             if (length > 0 && sealed) {
-                runs[length - RUN + 1] = y;
+                extend(y);
             } else {
+                setLightBelow(y, light);
                 inRun = false;
             }
             lightAbove = light;
@@ -78,8 +76,9 @@ public class LodColumnBuilder {
 
         if (!inRun) {
             if (segments >= MAX_SEGMENTS) {
-                runs[length - RUN + 1] = y;
+                extend(y);
             } else {
+                setLightBelow(y, light);
                 push(y, color);
                 segments++;
                 layers = 1;
@@ -87,14 +86,25 @@ public class LodColumnBuilder {
                 inRun = true;
             }
         } else if ((colorDistance(currentColor, color) < COLOR_JOIN && (currentColor >>> 24) == (color >>> 24)) || layers >= MAX_LAYERS) {
-            runs[length - RUN + 1] = y;
+            extend(y);
         } else {
+            setLightBelow(y, light);
             push(y, color);
             layers++;
             currentColor = color;
         }
 
         lightAbove = light;
+    }
+
+    // a run's light below comes from the first block under it that doesn't join it, or stays 0 at the column's end
+    private void extend(int y) {
+        runs[length - RUN + 1] = y;
+        runs[length - 1] = 0;
+    }
+
+    private void setLightBelow(int y, int light) {
+        if (length > 0 && runs[length - RUN + 1] == y + 1) runs[length - 1] = light;
     }
 
     private void push(int y, int color) {
