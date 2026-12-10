@@ -3,6 +3,12 @@ import { MapControls } from "three/addons/controls/MapControls.js";
 
 const params = new URLSearchParams(location.search);
 const DATA = params.get("data") ?? "../out/world";
+// layout=bluemap reads a BlueMap map's lod folder (maps/<id>/lod), which uses BlueMap's split-digit tile paths
+const BLUEMAP_LAYOUT = params.get("layout") === "bluemap";
+const splitDigits = n => (n < 0 ? "-" : "") + [...String(Math.abs(n))].join("/");
+const sectionUrl = (L, sx, sz) => BLUEMAP_LAYOUT ?
+    `${DATA}/${L}/x${splitDigits(sx)}/z${splitDigits(sz)}.lod.gz` :
+    `${DATA}/${L}/${sx}_${sz}.bin.gz`;
 const WORKERS = +(params.get("workers") ?? Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2)));
 const MAX_INFLIGHT = WORKERS * 3;
 const UPLOAD_BUDGET_MS = 4;
@@ -98,7 +104,7 @@ function pump() {
         pending.set(id, { key });
         inflight++;
         const { L, sx, sz } = s.node;
-        workers[id % WORKERS].postMessage({ id, url: new URL(`${DATA}/${L}/${sx}_${sz}.bin.gz`, location.href).href });
+        workers[id % WORKERS].postMessage({ id, url: new URL(sectionUrl(L, sx, sz), location.href).href });
     }
 }
 

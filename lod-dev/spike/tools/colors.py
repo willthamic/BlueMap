@@ -47,6 +47,8 @@ def main(jar_path, out_path):
     def resolve(textures, key):
         v = textures.get(key)
         for _ in range(8):
+            if isinstance(v, dict):  # newer jars: {"sprite": ..., "force_translucent": ...}
+                v = v.get("sprite")
             if v is None or not v.startswith("#"):
                 return v
             v = textures.get(v[1:])
@@ -126,6 +128,10 @@ def main(jar_path, out_path):
         r, g, b = img.getpixel((x, y))
         return (r << 16) | (g << 8) | b
 
+    def rgb(v):
+        # newer jars write colors as "#rrggbb" strings
+        return int(v[1:], 16) if isinstance(v, str) else v
+
     biomes = {}
     for path in sorted(names):
         if not (path.startswith("data/minecraft/worldgen/biome/") and path.endswith(".json")):
@@ -134,14 +140,14 @@ def main(jar_path, out_path):
         bj = json.loads(jar.read(path))
         eff = bj.get("effects", {})
         temp, down = bj.get("temperature", 0.5), bj.get("downfall", 0.5)
-        grass = eff.get("grass_color", lookup(grass_map, temp, down))
-        foliage = eff.get("foliage_color", lookup(foliage_map, temp, down))
+        grass = rgb(eff.get("grass_color", lookup(grass_map, temp, down)))
+        foliage = rgb(eff.get("foliage_color", lookup(foliage_map, temp, down)))
         mod = eff.get("grass_color_modifier")
         if mod == "dark_forest":
             grass = ((grass & 0xFEFEFE) + 0x28340A) >> 1
         elif mod == "swamp":
             grass = 0x6A7039  # vanilla picks 0x4C763C or 0x6A7039 by noise; take one
-        biomes[bname] = [grass, foliage, eff.get("water_color", 0x3F76E4)]
+        biomes[bname] = [grass, foliage, rgb(eff.get("water_color", 0x3F76E4))]
 
     json.dump({"blocks": colors, "biomes": biomes}, open(out_path, "w"), separators=(",", ":"))
     print(f"{len(colors)} block colors, {len(biomes)} biomes -> {out_path}")
