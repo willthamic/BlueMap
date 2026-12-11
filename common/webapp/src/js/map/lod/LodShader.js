@@ -41,6 +41,11 @@ void main() {
 	vLight = lodLight;
 
 	vec4 worldPos = modelMatrix * vec4(position, 1.0);
+	#ifdef LIQUID_SURFACE
+	// hires draws a still water surface 2/16 below the block top. Sit just under it, so where both cover a pixel
+	// at the edge of the hires area, hires wins the depth test instead of the two blending twice
+	worldPos.y -= 0.14;
+	#endif
 	vWorldPosition = worldPos.xyz;
 	gl_Position = projectionMatrix * viewMatrix * worldPos;
 

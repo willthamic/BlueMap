@@ -91,6 +91,7 @@ export class LodManager {
 			} : uniforms,
 			vertexShader: LOD_VERTEX_SHADER,
 			fragmentShader: waterMaterial ? LOD_WATER_FRAGMENT_SHADER : LOD_FRAGMENT_SHADER,
+			defines: {LIQUID_SURFACE: 1},
 			side: FrontSide,
 			transparent: true,
 			depthWrite: false,
