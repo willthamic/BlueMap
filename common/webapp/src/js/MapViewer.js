@@ -317,6 +317,10 @@ export class MapViewer {
 	 * @param delta {number}
 	 */
 	render(delta) {
+		// optional per-pass timing, set by the benchmark (util/LodBench.js)
+		const perf = this.perf;
+		perf?.frameStart(this.renderer);
+
 		dispatchEvent(this.events, "bluemapRenderFrame", {
 			delta: delta,
 		});
@@ -359,13 +363,18 @@ export class MapViewer {
 
 			// 3D LOD replaces lowres in the perspective and free-flight views. One far plane for LOD, hires and
 			// markers keeps their depth comparable; the logarithmic depth buffer has the precision for it.
-			const useLod = this.map.lodManager && this.camera.ortho === 0;
+			const useLod = this.map.lodManager && this.camera.ortho === 0 && !this.lodDisabled;
 			if (useLod) {
 				this.camera.far = 1000000;
 				this.camera.updateProjectionMatrix();
+				perf?.begin("lodUpdate");
 				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.height);
+				perf?.begin("lodDraw");
 				this.renderer.render(this.map.lodManager.scene, this.camera);
+				perf?.end();
 			}
+
+			perf?.begin("lowres");
 
 			// render lowres
 			const highestLod = this.map.lowresTileManager.length - 1;
@@ -387,8 +396,10 @@ export class MapViewer {
 			}
 
 			if (!useLod) this.camera.far = cameraFar; // reset far clipping
+			perf?.end();
 
 			// render hires
+			perf?.begin("hires");
 			if (this.controlsManager.distance < 1000) {
 				this.camera.updateProjectionMatrix();
 				let scenePos = this.map.hiresTileManager.scene.position;
@@ -397,8 +408,12 @@ export class MapViewer {
 				this.renderer.render(this.map.hiresTileManager.sceneParent, this.camera);
 			}
 
+			perf?.end();
+
 			// LOD water after hires, so hires terrain shows through it
+			perf?.begin("lodWater");
 			if (useLod) this.renderer.render(this.map.lodManager.waterScene, this.camera);
+			perf?.end();
 
 			this.camera.far = cameraFar;
 
@@ -409,8 +424,12 @@ export class MapViewer {
 		}
 
 		// render markers
+		perf?.begin("markers");
 		this.renderer.render(this.markers, this.camera);
 		this.css2dRenderer.render(this.markers, this.camera);
+		perf?.end();
+
+		perf?.frameEnd(this.renderer);
 	}
 
 	/**

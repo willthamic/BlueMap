@@ -193,6 +193,10 @@ export class BlueMapApp {
         // save user settings
         this.saveUserSettings();
 
+        if (new URLSearchParams(location.search).has("bench")) {
+            import("./util/LodBench").then(m => m.runLodBench(this));
+        }
+
         // load settings-scripts
         if (this.settings.scripts) for (let scriptUrl of this.settings.scripts) {
             let scriptElement = document.createElement("script");

@@ -260,12 +260,19 @@ function build(buf) {
                     }
                     for (const [k, st] of open) {
                         const [lo, hi, l, ao, c] = k.split(",").map(Number);
-                        const aLo = (ao & 1) ? SIDE_AO : 1, aHi = (ao & 2) ? SIDE_AO : 1;
                         const s0 = st, s1 = t; // span [s0, s1) along the line
-                        if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, shade, l, aLo, aHi, aHi, aLo);
-                        else if (dir === 1) quad(line, lo, s1, line, hi, s1, line, hi, s0, line, lo, s0, c, shade, l, aLo, aHi, aHi, aLo);
-                        else if (dir === 2) quad(s1, lo, line + 1, s1, hi, line + 1, s0, hi, line + 1, s0, lo, line + 1, c, shade, l, aLo, aHi, aHi, aLo);
-                        else quad(s0, lo, line, s0, hi, line, s1, hi, line, s1, lo, line, c, shade, l, aLo, aHi, aHi, aLo);
+                        const wall = (lo, hi, aLo, aHi) => {
+                            if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, shade, l, aLo, aHi, aHi, aLo);
+                            else if (dir === 1) quad(line, lo, s1, line, hi, s1, line, hi, s0, line, lo, s0, c, shade, l, aLo, aHi, aHi, aLo);
+                            else if (dir === 2) quad(s1, lo, line + 1, s1, hi, line + 1, s0, hi, line + 1, s0, lo, line + 1, c, shade, l, aLo, aHi, aHi, aLo);
+                            else quad(s0, lo, line, s0, hi, line, s1, hi, line, s1, lo, line, c, shade, l, aLo, aHi, aHi, aLo);
+                        };
+                        // AO fades out within one block of the crease, like vanilla; stretched over a tall wall it
+                        // would darken the whole wall towards its foot
+                        let a = lo, b = hi;
+                        if ((ao & 1) && b - a > 1) { wall(a, a + 1, SIDE_AO, 1); a++; }
+                        if ((ao & 2) && b - a > 1) { wall(b - 1, b, 1, SIDE_AO); b--; }
+                        wall(a, b, (ao & 1) && a === lo ? SIDE_AO : 1, (ao & 2) && b === hi ? SIDE_AO : 1);
                     }
                     open = next;
                 }
