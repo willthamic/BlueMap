@@ -120,32 +120,32 @@ public final class LodMerge {
                 n++;
 
                 if (translucent(col[first + 2])) {
-                    wet.add(col[first + 2], col[first + 3]);
+                    wet.add(col, first);
                     int i = first;
                     while (i + RUN <= last && translucent(col[i + RUN + 2])) i += RUN;
                     wetBottomSum += Math.max(col[i + 1], bottom);
                     wetBelow[wetCount++] = col[i + 4];
                     i += RUN;
-                    if (i <= last) floor.add(col[i + 2], col[i + 3]);
+                    if (i <= last) floor.add(col, i);
                 }
 
                 // the topmost opaque run, else the top run
                 int k = first;
                 while (k < last && translucent(col[k + 2])) k += RUN;
-                dry.add(col[k + 2], col[k + 3]);
+                dry.add(col, k);
             }
             if (n == 0) continue;
 
             if (wetCount * 2 >= n) {
                 int wetBottom = round(wetBottomSum, wetCount);
                 if (floor.n > 0 && wetBottom > bottom) {
-                    out.push(top, wetBottom, wet.color(), wet.light(), averageLight(wetBelow, wetCount));
-                    out.push(wetBottom - 1, bottom, floor.color(), floor.light(), averageLight(lightBelow, n));
+                    out.push(top, wetBottom, wet.color(), wet.light(), averageLight(wetBelow, wetCount), wet.side());
+                    out.push(wetBottom - 1, bottom, floor.color(), floor.light(), averageLight(lightBelow, n), floor.side());
                 } else {
-                    out.push(top, bottom, wet.color(), wet.light(), averageLight(lightBelow, n));
+                    out.push(top, bottom, wet.color(), wet.light(), averageLight(lightBelow, n), wet.side());
                 }
             } else {
-                out.push(top, bottom, dry.color(), dry.light(), averageLight(lightBelow, n));
+                out.push(top, bottom, dry.color(), dry.light(), averageLight(lightBelow, n), dry.side());
             }
         }
 
@@ -166,10 +166,10 @@ public final class LodMerge {
             this.maxRuns = maxRuns;
         }
 
-        void push(int top, int bottom, int rgba, int lightAbove, int lightBelow) {
+        void push(int top, int bottom, int rgba, int lightAbove, int lightBelow, int side) {
             if (len / RUN >= maxRuns) {
                 runs[len - RUN + 1] = bottom;
-                runs[len - 1] = lightBelow;
+                runs[len - RUN + 4] = lightBelow;
                 return;
             }
             if (len + RUN > runs.length) runs = Arrays.copyOf(runs, runs.length * 2);
@@ -178,6 +178,7 @@ public final class LodMerge {
             runs[len + 2] = rgba;
             runs[len + 3] = lightAbove;
             runs[len + 4] = lightBelow;
+            runs[len + 5] = side;
             len += RUN;
         }
 
@@ -186,23 +187,32 @@ public final class LodMerge {
         }
     }
 
-    // color and light above of up to 4 runs
+    // color, side color and light above of up to 4 runs
     private static class Average {
-        private final int[] colors = new int[4], lights = new int[4];
+        private final int[] colors = new int[4], sides = new int[4], lights = new int[4];
         private int n;
 
         void reset() { n = 0; }
 
-        void add(int rgba, int light) {
-            colors[n] = rgba;
-            lights[n] = light;
+        void add(int[] col, int run) {
+            colors[n] = col[run + 2];
+            lights[n] = col[run + 3];
+            sides[n] = col[run + 5];
             n++;
         }
 
         int color() {
+            return average(colors);
+        }
+
+        int side() {
+            return average(sides);
+        }
+
+        private int average(int[] values) {
             int r = 0, g = 0, b = 0, a = 0;
             for (int i = 0; i < n; i++) {
-                int c = colors[i];
+                int c = values[i];
                 r += c & 255;
                 g += (c >>> 8) & 255;
                 b += (c >>> 16) & 255;

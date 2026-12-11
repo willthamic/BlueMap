@@ -91,9 +91,9 @@ public class BlockRenderPass implements RenderPass {
                                 int packedLight = (light.getSkyLight() << 4) | light.getBlockLight();
                                 int color = lodColors.color(block);
                                 boolean sealed = color == 0 && fillCaves && light.getSkyLight() == 0;
-                                lodColumn.add(y, color, packedLight, sealed);
+                                lodColumn.add(y, color, lodColors.sideColor(), packedLight, sealed);
                             } else {
-                                lodColumn.add(y, 0, FULL_LIGHT, false);
+                                lodColumn.add(y, 0, 0, FULL_LIGHT, false);
                             }
                         }
 

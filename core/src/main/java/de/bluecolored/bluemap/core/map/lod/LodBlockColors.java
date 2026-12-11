@@ -48,14 +48,16 @@ import java.util.Map;
  * Unlit LOD colors per block. The hires pass's block color can't be used: it only comes from visible top faces
  * and has the light baked in. Here: the up-face texture color of the block's model, weighted by how much of the
  * block the face covers, biome-tinted where the model is tinted. Cross plants, crops and other models without an
- * up face are transparent. Not thread safe: one instance per render pass (render passes are per thread).
+ * up face are transparent. Each block also gets a side color from the same element's side faces (dirt for grass
+ * blocks), read with {@link #sideColor()} after {@link #color}.
+ * Not thread safe: one instance per render pass (render passes are per thread).
  */
 public class LodBlockColors {
 
     private static final float MIN_ALPHA = 64f / 255f;
 
-    private record Base(float r, float g, float b, float a, boolean tinted) {}
-    private static final Base NONE = new Base(0, 0, 0, 0, false);
+    private record Base(float r, float g, float b, float a, boolean tinted, float sr, float sg, float sb, boolean sideTinted) {}
+    private static final Base NONE = new Base(0, 0, 0, 0, false, 0, 0, 0, false);
 
     private final ResourcePack resourcePack;
     private final BlockColorCalculator colorCalculator;
@@ -63,6 +65,7 @@ public class LodBlockColors {
     private final List<Variant> variants = new ArrayList<>();
     private final Color tint = new Color();
     private BlockState tintState;
+    private int sideColor;
 
     /**
      * Biome tints are looked up once per block state per column (deep water would otherwise blend biomes per block).
@@ -77,9 +80,17 @@ public class LodBlockColors {
     }
 
     /**
+     * @return the side color of the block last passed to {@link #color}, packed like it, with the same alpha
+     */
+    public int sideColor() {
+        return sideColor;
+    }
+
+    /**
      * @return packed RGBA (r in the low byte), 0 if the block is not part of an LOD run
      */
     public int color(BlockNeighborhood block) {
+        sideColor = 0;
         BlockState state = block.getBlockState();
         if (state.isAir()) return 0;
 
@@ -91,15 +102,24 @@ public class LodBlockColors {
         if (base.a <= 0) return 0;
 
         float r = base.r, g = base.g, b = base.b;
-        if (base.tinted) {
+        float sr = base.sr, sg = base.sg, sb = base.sb;
+        if (base.tinted || base.sideTinted) {
             if (!state.equals(tintState)) {
                 colorCalculator.getBlockColor(block, state, tint);
                 tintState = state;
             }
-            r *= tint.r;
-            g *= tint.g;
-            b *= tint.b;
+            if (base.tinted) {
+                r *= tint.r;
+                g *= tint.g;
+                b *= tint.b;
+            }
+            if (base.sideTinted) {
+                sr *= tint.r;
+                sg *= tint.g;
+                sb *= tint.b;
+            }
         }
+        sideColor = pack(sr, sg, sb, base.a);
         return pack(r, g, b, base.a);
     }
 
@@ -111,23 +131,27 @@ public class LodBlockColors {
         stateResource.forEach(state, 0, 0, 0, variants::add);
 
         float r = 0, g = 0, b = 0, a = 0;
-        boolean tinted = false, liquid = false;
+        float sr = 0, sg = 0, sb = 0, sa = 0;
+        boolean tinted = false, sideTinted = false, liquid = false;
         for (Variant variant : variants) {
             Model model = variant.getModel().getResource(resourcePack.getModels()::get);
             if (model == null) continue;
 
-            Texture texture;
+            Texture texture, sideTexture = null;
             float coverage;
+            boolean faceSideTinted = false;
             TextureVariable still = model.getTextures().get("still");
             if (still != null) {
                 texture = texture(model, still);
                 coverage = 1;
                 tinted = true;
                 liquid = true;
+                sideTexture = texture;
+                faceSideTinted = true;
             } else {
                 Element[] elements = model.getElements();
                 if (elements == null) continue;
-                Face best = null;
+                Face best = null, bestSide = null;
                 float bestArea = 0;
                 for (Element element : elements) {
                     if (element.getRotation().getAngle() != 0) continue;
@@ -138,14 +162,30 @@ public class LodBlockColors {
                     if (area > bestArea) {
                         bestArea = area;
                         best = up;
+                        // first untinted side face of that element; tinted ones are overlays (grass side fringe)
+                        bestSide = null;
+                        for (Direction d : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+                            Face side = element.getFaces().get(d);
+                            if (side == null) continue;
+                            if (bestSide == null || (bestSide.getTintindex() >= 0 && side.getTintindex() < 0)) bestSide = side;
+                        }
                     }
                 }
                 if (best == null) continue;
                 texture = texture(model, best.getTexture());
                 coverage = Math.min(1, bestArea);
                 if (best.getTintindex() >= 0) tinted = true;
+                if (bestSide != null) {
+                    sideTexture = texture(model, bestSide.getTexture());
+                    faceSideTinted = bestSide.getTintindex() >= 0;
+                }
             }
             if (texture == null) continue;
+            if (sideTexture == null) {
+                sideTexture = texture;
+                faceSideTinted = tinted;
+            }
+            if (faceSideTinted) sideTinted = true;
 
             Color c = texture.getColorStraight();
             if (c == null) continue;
@@ -154,15 +194,26 @@ public class LodBlockColors {
             g += c.g * weight;
             b += c.b * weight;
             a += weight;
+
+            Color sc = sideTexture.getColorStraight();
+            if (sc == null) sc = c;
+            float sideWeight = Math.max(sc.a, 0.001f) * coverage;
+            sr += sc.r * sideWeight;
+            sg += sc.g * sideWeight;
+            sb += sc.b * sideWeight;
+            sa += sideWeight;
         }
 
         if (a < MIN_ALPHA) return NONE;
         r /= a;
         g /= a;
         b /= a;
+        sr /= sa;
+        sg /= sa;
+        sb /= sa;
         // leaves and other cutout textures with mostly opaque pixels count as solid, like the spike's colors.py
         float alpha = liquid ? Math.min(a, 1) : (a > 0.5f ? 1 : a);
-        return new Base(r, g, b, alpha, tinted);
+        return new Base(r, g, b, alpha, tinted, sr, sg, sb, sideTinted);
     }
 
     private Texture texture(Model model, TextureVariable variable) {

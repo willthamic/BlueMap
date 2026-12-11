@@ -36,23 +36,26 @@ import java.util.function.BiFunction;
 /**
  * One 64x64 column section of one LOD level.
  * <p>
- * File format (LOD2, little endian, gzipped by the storage):
+ * File format (LOD3, little endian, gzipped by the storage):
  * <pre>
- * 0  "LOD2"
+ * 0  "LOD3"
  * 4  u8 level, 3 bytes padding
  * 8  i32 section x, i32 section z
  * 16 u8[66 * 66] run count per column, including a 1-column border from the neighbours, row-major z then x
- * .. per run in column order: i16 top, i16 bottom, u32 rgba (r in the low byte), u8 light above, u8 light below
+ * .. per run in column order: i16 top, i16 bottom, u32 rgba (r in the low byte), u8 light above, u8 light below,
+ *    u32 side rgba
  * </pre>
+ * LOD2 is the same without the side color; it is still read, with the side color set to the top color.
  */
 public class LodSection {
 
     public static final int SIZE = 64;
     public static final int BORDERED = SIZE + 2;
     private static final int HEADER = 16;
-    private static final int RUN_BYTES = 10;
+    private static final int RUN_BYTES = 14;
     private static final int RUN = LodColumnBuilder.RUN;
-    private static final byte[] MAGIC = "LOD2".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] MAGIC = "LOD3".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] MAGIC_V2 = "LOD2".getBytes(StandardCharsets.US_ASCII);
 
     private final int x, z;
     private final int[][] columns = new int[SIZE * SIZE][];
@@ -130,6 +133,7 @@ public class LodSection {
                 buf.putInt(col[i + 2]);
                 buf.put((byte) col[i + 3]);
                 buf.put((byte) col[i + 4]);
+                buf.putInt(col[i + 5]);
             }
         }
         out.write(buf.array());
@@ -142,9 +146,8 @@ public class LodSection {
         byte[] bytes = new DataInputStream(in).readAllBytes();
         ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         LodSection section = new LodSection(x, z);
-        for (int i = 0; i < MAGIC.length; i++) {
-            if (buf.get(i) != MAGIC[i]) return section; // unknown format: start fresh
-        }
+        boolean v3 = startsWith(buf, MAGIC);
+        if (!v3 && !startsWith(buf, MAGIC_V2)) return section; // unknown format: start fresh
         int[] counts = new int[BORDERED * BORDERED];
         buf.position(HEADER);
         for (int i = 0; i < counts.length; i++) counts[i] = buf.get() & 255;
@@ -159,12 +162,21 @@ public class LodSection {
                     col[i + 2] = buf.getInt();
                     col[i + 3] = buf.get() & 255;
                     col[i + 4] = buf.get() & 255;
+                    col[i + 5] = v3 ? buf.getInt() : col[i + 2];
                 }
                 int cx = bx - 1, cz = bz - 1;
                 if (cx >= 0 && cz >= 0 && cx < SIZE && cz < SIZE) section.columns[cz * SIZE + cx] = col;
             }
         }
         return section;
+    }
+
+    private static boolean startsWith(ByteBuffer buf, byte[] magic) {
+        if (buf.limit() < magic.length) return false;
+        for (int i = 0; i < magic.length; i++) {
+            if (buf.get(i) != magic[i]) return false;
+        }
+        return true;
     }
 
 }

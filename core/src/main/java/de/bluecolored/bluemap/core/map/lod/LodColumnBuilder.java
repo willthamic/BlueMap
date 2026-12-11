@@ -36,7 +36,8 @@ import java.util.Arrays;
  */
 public class LodColumnBuilder {
 
-    public static final int RUN = 5;
+    // top, bottom, rgba, light above, light below, side rgba
+    public static final int RUN = 6;
     public static final int MAX_SEGMENTS = 8;
     public static final int MAX_LAYERS = 3;
     public static final int COLOR_JOIN = 40;
@@ -59,10 +60,11 @@ public class LodColumnBuilder {
     /**
      * @param y the block's y, called for every y from the top down without gaps
      * @param color packed RGBA, 0 for "not part of a run"
+     * @param sideColor packed RGBA of the block's sides; a run keeps the one of its top block
      * @param light packed light of this block
      * @param sealed true if this is enclosed air that should be filled (cave below the surface)
      */
-    public void add(int y, int color, int light, boolean sealed) {
+    public void add(int y, int color, int sideColor, int light, boolean sealed) {
         if (color == 0) {
             if (length > 0 && sealed) {
                 extend(y);
@@ -79,7 +81,7 @@ public class LodColumnBuilder {
                 extend(y);
             } else {
                 setLightBelow(y, light);
-                push(y, color);
+                push(y, color, sideColor);
                 segments++;
                 layers = 1;
                 currentColor = color;
@@ -89,7 +91,7 @@ public class LodColumnBuilder {
             extend(y);
         } else {
             setLightBelow(y, light);
-            push(y, color);
+            push(y, color, sideColor);
             layers++;
             currentColor = color;
         }
@@ -100,20 +102,21 @@ public class LodColumnBuilder {
     // a run's light below comes from the first block under it that doesn't join it, or stays 0 at the column's end
     private void extend(int y) {
         runs[length - RUN + 1] = y;
-        runs[length - 1] = 0;
+        runs[length - RUN + 4] = 0;
     }
 
     private void setLightBelow(int y, int light) {
-        if (length > 0 && runs[length - RUN + 1] == y + 1) runs[length - 1] = light;
+        if (length > 0 && runs[length - RUN + 1] == y + 1) runs[length - RUN + 4] = light;
     }
 
-    private void push(int y, int color) {
+    private void push(int y, int color, int sideColor) {
         if (length + RUN > runs.length) runs = Arrays.copyOf(runs, runs.length * 2);
         runs[length] = y;
         runs[length + 1] = y;
         runs[length + 2] = color;
         runs[length + 3] = lightAbove;
         runs[length + 4] = 0;
+        runs[length + 5] = sideColor;
         length += RUN;
     }
 

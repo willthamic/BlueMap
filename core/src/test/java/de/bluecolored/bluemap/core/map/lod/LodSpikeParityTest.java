@@ -71,7 +71,7 @@ public class LodSpikeParityTest {
             builder.reset();
             for (JsonElement b : c.getAsJsonArray("blocks")) {
                 JsonArray block = b.getAsJsonArray();
-                builder.add(block.get(0).getAsInt(), (int) block.get(1).getAsLong(), block.get(2).getAsInt(), block.get(3).getAsBoolean());
+                builder.add(block.get(0).getAsInt(), (int) block.get(1).getAsLong(), (int) block.get(4).getAsLong(), block.get(2).getAsInt(), block.get(3).getAsBoolean());
             }
             assertArrayEquals(runs(c.get("runs")), builder.build(), "column " + n);
             n++;
@@ -98,8 +98,8 @@ public class LodSpikeParityTest {
     public void sectionRoundTrip() throws Exception {
         LodSection section = new LodSection(-3, 7);
         LodSection east = new LodSection(-2, 7);
-        int[] a = {80, 62, 0xFF3C8C3C, 0xF0, 0x30};
-        int[] b = {70, 70, 0xB02050C0, 0xF0, 0xE0, 69, 40, 0xFF808080, 0xE0, 0};
+        int[] a = {80, 62, 0xFF3C8C3C, 0xF0, 0x30, 0xFF2A4A6B};
+        int[] b = {70, 70, 0xB02050C0, 0xF0, 0xE0, 0xB02050C0, 69, 40, 0xFF808080, 0xE0, 0, 0xFF808080};
         section.set(0, 0, a);
         section.set(63, 10, b);
         east.set(0, 10, a);
@@ -107,7 +107,7 @@ public class LodSpikeParityTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         section.write(out, 2, (x, z) -> x == -2 && z == 7 ? east : null);
         byte[] bytes = out.toByteArray();
-        assertEquals(16 + 66 * 66 + 4 * 10, bytes.length);
+        assertEquals(16 + 66 * 66 + 4 * 14, bytes.length);
         // border column right of (63, 10) comes from the east neighbour
         assertEquals(1, bytes[16 + 11 * 66 + 65]);
 

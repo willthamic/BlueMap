@@ -25,8 +25,9 @@
 
 // Fetches one LOD section, decompresses it and builds box meshes from its column runs, off the main thread.
 //
-// Section format (LOD2): "LOD2", level u8, pad, sx i32, sz i32, 66x66 run counts (u8, 1-column border),
-// then runs: top i16, bottom i16, rgba u32, lightAbove u8, lightBelow u8 (light = sky << 4 | block).
+// Section format (LOD3): "LOD3", level u8, pad, sx i32, sz i32, 66x66 run counts (u8, 1-column border),
+// then runs: top i16, bottom i16, rgba u32, lightAbove u8, lightBelow u8 (light = sky << 4 | block), side rgba u32.
+// LOD2 is the same without the side color.
 //
 // Two meshes per section: opaque runs, and translucent runs (alpha < 255: water, ice, glass) for a see-through
 // pass. Opaque faces behind translucent runs are kept so lake beds and shore walls show through the water.
@@ -34,7 +35,7 @@
 // vertex colors. Sky and block light go out as a separate attribute so the shader can apply the map's
 // sunlight and ambient light the same way hires does.
 
-const S = 64, B = 66, RUN_BYTES = 10;
+const S = 64, B = 66;
 const LIGHT_DIR = [1 / Math.sqrt(1.25), 0.5 / Math.sqrt(1.25)];
 const SHADE_TOP = 1.0, SHADE_BOTTOM = 0.4;
 const SHADE_X = 1 - LIGHT_DIR[0] * 0.4, SHADE_Z = 1 - LIGHT_DIR[1] * 0.4;
@@ -73,7 +74,10 @@ function build(buf) {
     for (let i = 0; i < B * B; i++) offs[i + 1] = offs[i] + counts[i];
     const runCount = offs[B * B];
     const base = 16 + B * B;
+    const v3 = String.fromCharCode(...new Uint8Array(buf, 0, 4)) === "LOD3";
+    const RUN_BYTES = v3 ? 14 : 10;
     const T = new Int16Array(runCount), Bo = new Int16Array(runCount), C = new Uint32Array(runCount);
+    const SC = new Uint32Array(runCount);
     const LA = new Uint8Array(runCount), LB = new Uint8Array(runCount);
     for (let r = 0; r < runCount; r++) {
         const p = base + r * RUN_BYTES;
@@ -82,6 +86,8 @@ function build(buf) {
         C[r] = dv.getUint32(p + 4, true);
         LA[r] = dv.getUint8(p + 8);
         LB[r] = dv.getUint8(p + 9);
+        // side faces: the side color with the run's own alpha
+        SC[r] = ((C[r] & 0xFF000000) | ((v3 ? dv.getUint32(p + 10, true) : C[r]) & 0xFFFFFF)) >>> 0;
     }
 
     // a run set: per bordered column, the indices of its runs that pass the filter, top-down
@@ -244,7 +250,7 @@ function build(buf) {
                         if (counts[ni] > 0) { // no data next door: leave the edge open instead of a wall to bedrock
                             for (let j = set.offs[ci]; j < set.offs[ci + 1]; j++) {
                                 const r = set.list[j];
-                                const c = C[r];
+                                const c = SC[r];
                                 sides(r, ni, (lo, hi, l, ao) => {
                                     const k = `${lo},${hi},${l},${ao},${c}`;
                                     if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, t);
