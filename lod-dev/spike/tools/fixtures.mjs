@@ -17,12 +17,12 @@ const grab = name => {
     return src.slice(start, i + 1);
 };
 const { mergeColumns, colorDist } = new Function(
-    "const RUN = 5;\n" + grab("avgLight") + grab("mergeColumns") + grab("colorDist") +
+    "const RUN = 6;\n" + grab("avgLight") + grab("mergeColumns") + grab("colorDist") +
     "\nreturn { mergeColumns, colorDist };")();
 
 const MAX_RUNS_L0 = 8, MAX_LAYERS = 3, COLOR_JOIN = 40;
 
-// blocks: top-down [y, rgba, light, sealed]; outside the list light is 0xF0 above and 0 below
+// blocks: top-down [y, rgba, light, sealed, side rgba]; outside the list light is 0xF0 above and 0 below
 function buildColumn(blocks) {
     const lightAt = y => {
         const b = blocks.find(b => b[0] === y);
@@ -30,22 +30,22 @@ function buildColumn(blocks) {
     };
     const runs = [];
     let cur = null, segs = 0, layers = 0;
-    for (const [y, c, , isSealed] of blocks) {
+    for (const [y, c, , isSealed, side] of blocks) {
         if (c === 0) {
-            if (runs.length && isSealed) { runs[runs.length - 4] = y; continue; }
+            if (runs.length && isSealed) { runs[runs.length - 5] = y; continue; }
             cur = null; continue;
         }
         if (cur === null) {
-            if (segs >= MAX_RUNS_L0) { runs[runs.length - 4] = y; continue; }
-            runs.push(y, y, c, 0, 0); segs++; layers = 1; cur = c;
+            if (segs >= MAX_RUNS_L0) { runs[runs.length - 5] = y; continue; }
+            runs.push(y, y, c, 0, 0, side); segs++; layers = 1; cur = c;
         } else if ((colorDist(cur, c) < COLOR_JOIN && (cur >>> 24) === (c >>> 24)) || layers >= MAX_LAYERS) {
-            runs[runs.length - 4] = y;
+            runs[runs.length - 5] = y;
         } else {
-            runs.push(y, y, c, 0, 0); layers++; cur = c;
+            runs.push(y, y, c, 0, 0, side); layers++; cur = c;
         }
     }
     if (!runs.length) return null;
-    for (let k = 0; k < runs.length; k += 5) {
+    for (let k = 0; k < runs.length; k += 6) {
         runs[k + 3] = lightAt(runs[k] + 1);
         runs[k + 4] = lightAt(runs[k + 1] - 1);
     }
@@ -68,7 +68,7 @@ for (let n = 0; n < 600; n++) {
     let c = 0, sealed = false;
     for (let y = top; y >= bottom; y--) {
         if (rand() < 0.2) { c = rand() < 0.35 ? 0 : palette[ri(palette.length)]; sealed = rand() < 0.4; }
-        blocks.push([y, c, randomLight(), c === 0 && sealed]);
+        blocks.push([y, c, randomLight(), c === 0 && sealed, c === 0 ? 0 : (c & 0xFF000000 | ri(0x1000000)) >>> 0]);
     }
     columns.push({ blocks, runs: buildColumn(blocks) });
 }

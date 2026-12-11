@@ -7,7 +7,7 @@
 // Shading follows BlueMap's hires shader: face shade from a fixed sun direction, then
 // mix(ambient, 1, max(sky, block) / 15). Plus Minecraft-style corner AO on tops and side creases.
 
-const S = 64, B = 66, RUN_BYTES = 10;
+const S = 64, B = 66;
 const LIGHT_DIR = [1 / Math.sqrt(1.25), 0.5 / Math.sqrt(1.25)];
 const SHADE_TOP = 1.0, SHADE_BOTTOM = 0.4;
 const SHADE_X = 1 - LIGHT_DIR[0] * 0.4, SHADE_Z = 1 - LIGHT_DIR[1] * 0.4;
@@ -45,6 +45,8 @@ function lightFactor(l) {
 
 function build(buf) {
     const dv = new DataView(buf);
+    // LOD3 adds a side color after each run; the spike viewer ignores it
+    const RUN_BYTES = String.fromCharCode(...new Uint8Array(buf, 0, 4)) === "LOD3" ? 14 : 10;
     const counts = new Uint8Array(buf, 16, B * B);
     const offs = new Uint32Array(B * B + 1);
     for (let i = 0; i < B * B; i++) offs[i + 1] = offs[i] + counts[i];

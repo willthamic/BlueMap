@@ -17,7 +17,7 @@ results: `notes/lod-engine.md`. This folder is dev scaffolding for the `lod` bra
   - `LodColumnBuilder`: column runs, ported from `extract.mjs`.
   - `LodBlockColors`: unlit up-face texture colors, with biome tint.
   - `LodMerge`: majority 2x2 merge, ported from `mergeColumns`.
-  - `LodSection`: LOD2 encode and decode.
+  - `LodSection`: LOD3 encode and decode (still reads LOD2).
   - `LodLayer` and `LodManager`: caching, save, the cascade, neighbour border refresh, and `index.json`.
 - Hooks:
   - `BlockRenderPass` feeds the column builder while it walks each column.
@@ -44,6 +44,10 @@ results: `notes/lod-engine.md`. This folder is dev scaffolding for the `lod` bra
   level (`LodMerge`, and `mergeColumns` in the spike). The worker builds a second mesh for them, drawn after hires
   with the hires water texture and animation for the surface pattern. Opaque faces under water are kept, so lake
   beds and shore walls show through; deep floors come out darker because their stored light is low.
+- Side color (LOD3): each run also stores a color for its vertical faces, so grass blocks show dirt on their
+  sides and logs show bark. It comes from the block's untinted side face (`LodBlockColors`), averaged like the
+  top color when merging. A run is now 14 bytes: top, bottom, rgba, light above, light below, side rgba.
+  The spike tools write side = top, since its colors.json has no side colors.
 - The integrated webserver already serves `lod/<L>/x../z...lod` through `MapStorageRequestHandler`, gzip encoded.
   With client decompression on (static hosting) the viewer requests `.lod.gz` and inflates it in the worker.
 

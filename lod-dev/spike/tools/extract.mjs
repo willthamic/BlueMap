@@ -173,7 +173,7 @@ function processChunk(nbt, cx, cz) {
     for (let lz = 0; lz < 16; lz++) for (let lx = 0; lx < 16; lx++) {
         const wx = cx * 16 + lx, wz = cz * 16 + lz;
         if (bounds && (wx < bounds[0] || wz < bounds[1] || wx > bounds[2] || wz > bounds[3])) continue;
-        // runs: flat [top, bottom, rgba, lightAbove, lightBelow] (RUN = 5). A solid segment (between air gaps) may hold up to MAX_LAYERS color layers;
+        // runs: flat [top, bottom, rgba, lightAbove, lightBelow, sideRgba] (RUN = 6; colors.json has no side colors, so side = top). A solid segment (between air gaps) may hold up to MAX_LAYERS color layers;
         // at most MAX_RUNS_L0 segments per column, after which everything below joins the last run.
         const runs = [];
         let cur = null, segs = 0, layers = 0;
@@ -184,21 +184,21 @@ function processChunk(nbt, cx, cz) {
                 const i = (ly << 8) | (lz << 4) | lx;
                 const c = d ? d[i] : 0;
                 if (c === 0) {
-                    if (runs.length && sealed(sy, i)) { runs[runs.length - 4] = y; continue; }
+                    if (runs.length && sealed(sy, i)) { runs[runs.length - 5] = y; continue; }
                     cur = null; continue;
                 }
                 if (cur === null) {
-                    if (segs >= MAX_RUNS_L0) { runs[runs.length - 4] = y; continue; }
-                    runs.push(y, y, c, 0, 0); segs++; layers = 1; cur = c;
+                    if (segs >= MAX_RUNS_L0) { runs[runs.length - 5] = y; continue; }
+                    runs.push(y, y, c, 0, 0, c); segs++; layers = 1; cur = c;
                 } else if ((colorDist(cur, c) < COLOR_JOIN && (cur >>> 24) === (c >>> 24)) || layers >= MAX_LAYERS) {
-                    runs[runs.length - 4] = y;
+                    runs[runs.length - 5] = y;
                 } else {
-                    runs.push(y, y, c, 0, 0); layers++; cur = c;
+                    runs.push(y, y, c, 0, 0, c); layers++; cur = c;
                 }
             }
         }
         if (!runs.length) continue;
-        for (let k = 0; k < runs.length; k += 5) {
+        for (let k = 0; k < runs.length; k += 6) {
             runs[k + 3] = lightAt(runs[k] + 1, lx, lz);
             runs[k + 4] = lightAt(runs[k + 1] - 1, lx, lz);
         }
@@ -239,7 +239,7 @@ function readRegion(file) {
 }
 
 // ---------- 2x2 merge ----------
-const RUN = 5;
+const RUN = 6;
 function avgLight(list) {
     if (!list.length) return 0xF0;
     let sk = 0, bl = 0;
@@ -278,16 +278,16 @@ function mergeColumns(children, step, maxRuns) {
         const n = list.length;
         return ((Math.round(a / n) << 24) | (Math.round(b / n) << 16) | (Math.round(g / n) << 8) | Math.round(r / n)) >>> 0;
     };
-    const push = (top, bottom, rgba, la, lb) => {
-        if (out.length / RUN >= maxRuns) { out[out.length - 4] = bottom; out[out.length - 1] = lb; return; }
-        out.push(top, bottom, rgba, la, lb);
+    const push = (top, bottom, rgba, la, lb, side) => {
+        if (out.length / RUN >= maxRuns) { out[out.length - 5] = bottom; out[out.length - 2] = lb; return; }
+        out.push(top, bottom, rgba, la, lb, side);
     };
     for (const [top, bottom] of merged) {
         // per child: its runs overlapping this one; translucent ones on top are the "water" part
         let n = 0;
         const lb = [];
         const wetColors = [], wetLa = [], wetLb = [], wetBottoms = [], floorColors = [], floorLa = [];
-        const dryColors = [], dryLa = [];
+        const dryColors = [], dryLa = [], wetSides = [], floorSides = [], drySides = [];
         for (const col of present) {
             let first = -1, last = -1;
             for (let i = 0; i < col.length; i += RUN) {
@@ -298,28 +298,28 @@ function mergeColumns(children, step, maxRuns) {
             lb.push(col[last + 4]);
             let i = first;
             if (col[first + 2] >>> 24 < 255) {
-                wetColors.push(col[first + 2]); wetLa.push(col[first + 3]);
+                wetColors.push(col[first + 2]); wetLa.push(col[first + 3]); wetSides.push(col[first + 5]);
                 while (i + RUN <= last && col[i + RUN + 2] >>> 24 < 255) i += RUN;
                 wetBottoms.push(Math.max(col[i + 1], bottom)); wetLb.push(col[i + 4]);
                 i += RUN;
-                if (i <= last) { floorColors.push(col[i + 2]); floorLa.push(col[i + 3]); }
+                if (i <= last) { floorColors.push(col[i + 2]); floorLa.push(col[i + 3]); floorSides.push(col[i + 5]); }
             }
             // the topmost opaque run, else the top run
             let k = first;
             while (k < last && col[k + 2] >>> 24 < 255) k += RUN;
-            dryColors.push(col[k + 2]); dryLa.push(col[k + 3]);
+            dryColors.push(col[k + 2]); dryLa.push(col[k + 3]); drySides.push(col[k + 5]);
         }
         if (!n) continue;
         if (wetColors.length * 2 >= n) {
             const wb = Math.round(wetBottoms.reduce((x, y) => x + y, 0) / wetBottoms.length);
             if (floorColors.length && wb > bottom) {
-                push(top, wb, avgColor(wetColors), avgLight(wetLa), avgLight(wetLb));
-                push(wb - 1, bottom, avgColor(floorColors), avgLight(floorLa), avgLight(lb));
+                push(top, wb, avgColor(wetColors), avgLight(wetLa), avgLight(wetLb), avgColor(wetSides));
+                push(wb - 1, bottom, avgColor(floorColors), avgLight(floorLa), avgLight(lb), avgColor(floorSides));
             } else {
-                push(top, bottom, avgColor(wetColors), avgLight(wetLa), avgLight(lb));
+                push(top, bottom, avgColor(wetColors), avgLight(wetLa), avgLight(lb), avgColor(wetSides));
             }
         } else {
-            push(top, bottom, avgColor(dryColors), avgLight(dryLa), avgLight(lb));
+            push(top, bottom, avgColor(dryColors), avgLight(dryLa), avgLight(lb), avgColor(drySides));
         }
     }
     return out.length ? out : null;
@@ -368,8 +368,8 @@ function encodeSection(map, sec, level) {
         if (col) runs.push(...col);
     }
     const n = runs.length / RUN;
-    const buf = Buffer.alloc(16 + counts.length + n * 10);
-    buf.write("LOD2", 0, "ascii");
+    const buf = Buffer.alloc(16 + counts.length + n * 14);
+    buf.write("LOD3", 0, "ascii");
     buf.writeUInt8(level, 4);
     buf.writeInt32LE(sec.sx, 8);
     buf.writeInt32LE(sec.sz, 12);
@@ -377,7 +377,7 @@ function encodeSection(map, sec, level) {
     let p = 16 + counts.length;
     for (let i = 0; i < runs.length; i += RUN) {
         buf.writeInt16LE(runs[i], p); buf.writeInt16LE(runs[i + 1], p + 2); buf.writeUInt32LE(runs[i + 2], p + 4);
-        buf.writeUInt8(runs[i + 3], p + 8); buf.writeUInt8(runs[i + 4], p + 9); p += 10;
+        buf.writeUInt8(runs[i + 3], p + 8); buf.writeUInt8(runs[i + 4], p + 9); buf.writeUInt32LE(runs[i + 5], p + 10); p += 14;
     }
     return { raw: buf.length, gz: zlib.gzipSync(buf, { level: 6 }), runs: n };
 }
