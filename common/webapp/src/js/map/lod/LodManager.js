@@ -156,8 +156,17 @@ export class LodManager {
 		const section = this.sections.get(job.key);
 		if (!section) return;
 		if (!event.data.ok) {
-			console.warn("LOD section failed:", event.data.error);
-			section.state = "empty";
+			// a failed fetch would otherwise leave a permanent hole, so try a few more times
+			section.failures = (section.failures ?? 0) + 1;
+			console.warn(`LOD section ${job.key} failed (${section.failures}x):`, event.data.error);
+			if (section.failures >= 3) {
+				section.state = "empty";
+			} else {
+				setTimeout(() => {
+					if (section.state === "loading") section.state = "queued";
+					this.onChange();
+				}, 1000 * section.failures);
+			}
 			return;
 		}
 		this.ready.push({section, result: event.data});
