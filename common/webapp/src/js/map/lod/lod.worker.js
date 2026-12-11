@@ -23,11 +23,13 @@
  * THE SOFTWARE.
  */
 
-// Fetches one LOD section, decompresses it and builds a box mesh from its column runs, off the main thread.
+// Fetches one LOD section, decompresses it and builds box meshes from its column runs, off the main thread.
 //
 // Section format (LOD2): "LOD2", level u8, pad, sx i32, sz i32, 66x66 run counts (u8, 1-column border),
 // then runs: top i16, bottom i16, rgba u32, lightAbove u8, lightBelow u8 (light = sky << 4 | block).
 //
+// Two meshes per section: opaque runs, and translucent runs (alpha < 255: water, ice, glass) for a see-through
+// pass. Opaque faces behind translucent runs are kept so lake beds and shore walls show through the water.
 // Face shade (fixed sun direction, like the hires shader) and Minecraft-style corner AO are baked into the
 // vertex colors. Sky and block light go out as a separate attribute so the shader can apply the map's
 // sunlight and ambient light the same way hires does.
@@ -44,7 +46,7 @@ self.onmessage = async (e) => {
     try {
         const res = await fetch(url);
         if (res.status === 204 || res.status === 404) {
-            self.postMessage({ id, ok: true, quads: 0, bytes: 0 });
+            self.postMessage({ id, ok: true, opaque: null, water: null, bytes: 0 });
             return;
         }
         if (!res.ok) throw new Error(res.status + " " + url);
@@ -55,8 +57,10 @@ self.onmessage = async (e) => {
         if (head[0] === 0x1f && head[1] === 0x8b) {
             data = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
         }
-        const mesh = build(data);
-        self.postMessage({ id, ok: true, ...mesh, bytes }, [mesh.pos.buffer, mesh.col.buffer, mesh.light.buffer, mesh.idx.buffer]);
+        const { opaque, water } = build(data);
+        const transfer = [];
+        for (const m of [opaque, water]) if (m) transfer.push(m.pos.buffer, m.col.buffer, m.light.buffer, m.idx.buffer);
+        self.postMessage({ id, ok: true, opaque, water, bytes }, transfer);
     } catch (err) {
         self.postMessage({ id, ok: false, error: String(err) });
     }
@@ -67,177 +71,211 @@ function build(buf) {
     const counts = new Uint8Array(buf, 16, B * B);
     const offs = new Uint32Array(B * B + 1);
     for (let i = 0; i < B * B; i++) offs[i + 1] = offs[i] + counts[i];
+    const runCount = offs[B * B];
     const base = 16 + B * B;
-    const top = (r) => dv.getInt16(base + r * RUN_BYTES, true);
-    const bot = (r) => dv.getInt16(base + r * RUN_BYTES + 2, true);
-    const rgb = (r) => dv.getUint32(base + r * RUN_BYTES + 4, true) & 0xFFFFFF;
-    const lA = (r) => dv.getUint8(base + r * RUN_BYTES + 8);
-    const lB = (r) => dv.getUint8(base + r * RUN_BYTES + 9);
-
-    let cap = 4096, n = 0; // quads
-    let pos = new Int16Array(cap * 12), col = new Uint8Array(cap * 16), lig = new Uint8Array(cap * 8);
-    let minY = 32767, maxY = -32768;
-    const aoTmp = [1, 1, 1, 1];
-
-    // positions of 4 vertices, c = rgb, f = face shade, l = packed light, a0..a3 = per-vertex AO multipliers
-    function quad(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, c, f, l, a0, a1, a2, a3) {
-        if (n === cap) {
-            cap *= 2;
-            const p2 = new Int16Array(cap * 12); p2.set(pos); pos = p2;
-            const c2 = new Uint8Array(cap * 16); c2.set(col); col = c2;
-            const l2 = new Uint8Array(cap * 8); l2.set(lig); lig = l2;
-        }
-        const p = n * 12;
-        pos[p] = ax; pos[p + 1] = ay; pos[p + 2] = az;
-        pos[p + 3] = bx; pos[p + 4] = by; pos[p + 5] = bz;
-        pos[p + 6] = cx; pos[p + 7] = cy; pos[p + 8] = cz;
-        pos[p + 9] = dx; pos[p + 10] = dy; pos[p + 11] = dz;
-        const r = (c & 255) * f, g = ((c >>> 8) & 255) * f, b = ((c >>> 16) & 255) * f;
-        const q = n * 16;
-        aoTmp[0] = a0; aoTmp[1] = a1; aoTmp[2] = a2; aoTmp[3] = a3;
-        for (let k = 0; k < 4; k++) {
-            col[q + k * 4] = Math.min(255, r * aoTmp[k]);
-            col[q + k * 4 + 1] = Math.min(255, g * aoTmp[k]);
-            col[q + k * 4 + 2] = Math.min(255, b * aoTmp[k]);
-            col[q + k * 4 + 3] = 255;
-            lig[n * 8 + k * 2] = l >> 4;
-            lig[n * 8 + k * 2 + 1] = l & 15;
-        }
-        n++;
+    const T = new Int16Array(runCount), Bo = new Int16Array(runCount), C = new Uint32Array(runCount);
+    const LA = new Uint8Array(runCount), LB = new Uint8Array(runCount);
+    for (let r = 0; r < runCount; r++) {
+        const p = base + r * RUN_BYTES;
+        T[r] = dv.getInt16(p, true);
+        Bo[r] = dv.getInt16(p + 2, true);
+        C[r] = dv.getUint32(p + 4, true);
+        LA[r] = dv.getUint8(p + 8);
+        LB[r] = dv.getUint8(p + 9);
     }
 
-    // is block y solid in bordered column ci (runs are top-down)
-    function solidAt(ci, y) {
-        for (let k = offs[ci]; k < offs[ci + 1]; k++) {
-            if (y > top(k)) return 0;
-            if (y >= bot(k)) return 1;
+    // a run set: per bordered column, the indices of its runs that pass the filter, top-down
+    const subset = (keep) => {
+        const so = new Uint32Array(B * B + 1), list = [];
+        for (let ci = 0; ci < B * B; ci++) {
+            for (let r = offs[ci]; r < offs[ci + 1]; r++) if (keep(r)) list.push(r);
+            so[ci + 1] = list.length;
         }
-        return 0;
-    }
+        return { offs: so, list };
+    };
+    const all = { offs, list: Array.from({ length: runCount }, (_, i) => i) };
+    const opaqueRuns = subset(r => C[r] >>> 24 === 255);
+    const waterRuns = subset(r => C[r] >>> 24 < 255);
 
-    // Exposed spans of run r's side [bot, top+1) against neighbour column ni.
-    // emit(lo, hi, light, aoFlags): light of the neighbour's air there; aoFlags bit0 = neighbour solid right under
-    // the span (crease at the foot of a wall), bit1 = neighbour solid right over it (crease under an overhang).
-    function sides(r, ni, emit) {
-        const lo = bot(r), hi = top(r) + 1;
-        const s = offs[ni], e = offs[ni + 1];
-        let cur = hi;
-        let ceil = solidAt(ni, hi) === 1;
-        for (let k = s; k < e && cur > lo; k++) {
-            const nt = top(k) + 1, nb = bot(k);
-            if (nb >= cur) continue;
-            if (nt < cur) {
-                // air gap [max(nt, lo), cur): light is sampled at its floor (above neighbour run k) and its ceiling
-                // (below neighbour run k-1, or open sky); use the brighter so deep but open walls don't go black
-                const floor = nt > lo;
-                const lf = lA(k), lc = k > s ? lB(k - 1) : 0xF0;
-                const l = (Math.max(lf >> 4, lc >> 4) << 4) | Math.max(lf & 15, lc & 15);
-                emit(Math.max(nt, lo), cur, l, (floor ? 1 : 0) | (ceil ? 2 : 0));
+    return {
+        opaque: mesh(opaqueRuns, opaqueRuns, true),
+        water: waterRuns.list.length ? mesh(waterRuns, all, false) : null,
+    };
+
+    // draws the runs in set; occ decides what hides their faces. Bottoms only for the opaque mesh.
+    function mesh(set, occ, bottoms) {
+        let cap = 4096, n = 0; // quads
+        let pos = new Int16Array(cap * 12), col = new Uint8Array(cap * 16), lig = new Uint8Array(cap * 8);
+        let minY = 32767, maxY = -32768;
+        const aoTmp = [1, 1, 1, 1];
+
+        // positions of 4 vertices, c = rgba, f = face shade, l = packed light, a0..a3 = per-vertex AO multipliers
+        function quad(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, c, f, l, a0, a1, a2, a3) {
+            if (n === cap) {
+                cap *= 2;
+                const p2 = new Int16Array(cap * 12); p2.set(pos); pos = p2;
+                const c2 = new Uint8Array(cap * 16); c2.set(col); col = c2;
+                const l2 = new Uint8Array(cap * 8); l2.set(lig); lig = l2;
             }
-            cur = Math.min(cur, nb);
-            ceil = true;
+            const p = n * 12;
+            pos[p] = ax; pos[p + 1] = ay; pos[p + 2] = az;
+            pos[p + 3] = bx; pos[p + 4] = by; pos[p + 5] = bz;
+            pos[p + 6] = cx; pos[p + 7] = cy; pos[p + 8] = cz;
+            pos[p + 9] = dx; pos[p + 10] = dy; pos[p + 11] = dz;
+            const r = (c & 255) * f, g = ((c >>> 8) & 255) * f, b = ((c >>> 16) & 255) * f, a = c >>> 24;
+            const q = n * 16;
+            aoTmp[0] = a0; aoTmp[1] = a1; aoTmp[2] = a2; aoTmp[3] = a3;
+            for (let k = 0; k < 4; k++) {
+                col[q + k * 4] = Math.min(255, r * aoTmp[k]);
+                col[q + k * 4 + 1] = Math.min(255, g * aoTmp[k]);
+                col[q + k * 4 + 2] = Math.min(255, b * aoTmp[k]);
+                col[q + k * 4 + 3] = a;
+                lig[n * 8 + k * 2] = l >> 4;
+                lig[n * 8 + k * 2 + 1] = l & 15;
+            }
+            n++;
         }
-        if (cur > lo) emit(lo, cur, e > s ? lB(e - 1) : 0xF0, ceil ? 2 : 0);
-    }
 
-    for (let z = 0; z < S; z++) {
-        // ---- tops: greedy along x for faces with no corner AO; AO'd faces are emitted one by one ----
-        let open = new Map();
-        for (let x = 0; x <= S; x++) {
-            const next = new Map();
-            if (x < S) {
-                const ci = (z + 1) * B + (x + 1);
-                for (let r = offs[ci]; r < offs[ci + 1]; r++) {
-                    const t = top(r);
-                    if (r > offs[ci] && bot(r - 1) === t + 1) continue; // covered by the run above
-                    const y = t + 1, c = rgb(r), l = lA(r);
-                    if (y > maxY) maxY = y;
-                    // corner occluders at height y (vanilla-style: two sides block the corner fully)
-                    const sW = solidAt(ci - 1, y), sE = solidAt(ci + 1, y), sN = solidAt(ci - B, y), sS = solidAt(ci + B, y);
-                    const aNW = (sW && sN) ? AO[0] : AO[3 - (sW + sN + solidAt(ci - B - 1, y))];
-                    const aSW = (sW && sS) ? AO[0] : AO[3 - (sW + sS + solidAt(ci + B - 1, y))];
-                    const aSE = (sE && sS) ? AO[0] : AO[3 - (sE + sS + solidAt(ci + B + 1, y))];
-                    const aNE = (sE && sN) ? AO[0] : AO[3 - (sE + sN + solidAt(ci - B + 1, y))];
-                    if (aNW === 1 && aSW === 1 && aSE === 1 && aNE === 1) {
-                        const k = ((t + 128) * 256 + l) * 16777216 + c;
-                        if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, x);
-                    } else {
-                        quad(x, y, z, x, y, z + 1, x + 1, y, z + 1, x + 1, y, z, c, SHADE_TOP, l, aNW, aSW, aSE, aNE);
-                    }
+        // is block y covered by an occluding run in bordered column ci
+        function solidAt(ci, y) {
+            for (let j = occ.offs[ci]; j < occ.offs[ci + 1]; j++) {
+                const k = occ.list[j];
+                if (y > T[k]) return 0;
+                if (y >= Bo[k]) return 1;
+            }
+            return 0;
+        }
+
+        // Exposed spans of run r's side [bot, top+1) against neighbour column ni.
+        // emit(lo, hi, light, aoFlags): light of the neighbour's air there; aoFlags bit0 = neighbour solid right under
+        // the span (crease at the foot of a wall), bit1 = neighbour solid right over it (crease under an overhang).
+        function sides(r, ni, emit) {
+            const lo = Bo[r], hi = T[r] + 1;
+            const s = occ.offs[ni], e = occ.offs[ni + 1];
+            let cur = hi;
+            let ceil = solidAt(ni, hi) === 1;
+            for (let j = s; j < e && cur > lo; j++) {
+                const k = occ.list[j];
+                const nt = T[k] + 1, nb = Bo[k];
+                if (nb >= cur) continue;
+                if (nt < cur) {
+                    // air gap [max(nt, lo), cur): light is sampled at its floor (above neighbour run k) and its ceiling
+                    // (below the run above it, or open sky); use the brighter so deep but open walls don't go black
+                    const floor = nt > lo;
+                    const lf = LA[k], lc = j > s ? LB[occ.list[j - 1]] : 0xF0;
+                    const l = (Math.max(lf >> 4, lc >> 4) << 4) | Math.max(lf & 15, lc & 15);
+                    emit(Math.max(nt, lo), cur, l, (floor ? 1 : 0) | (ceil ? 2 : 0));
                 }
+                cur = Math.min(cur, nb);
+                ceil = true;
             }
-            for (const [k, sx] of open) {
-                const c = k % 16777216, rest = Math.floor(k / 16777216), l = rest % 256, t = Math.floor(rest / 256) - 128;
-                const y = t + 1;
-                quad(sx, y, z, sx, y, z + 1, x, y, z + 1, x, y, z, c, SHADE_TOP, l, 1, 1, 1, 1);
-            }
-            open = next;
+            if (cur > lo) emit(lo, cur, e > s ? LB[occ.list[e - 1]] : 0xF0, ceil ? 2 : 0);
         }
 
-        // ---- undersides of overhangs ----
-        for (let x = 0; x < S; x++) {
-            const ci = (z + 1) * B + (x + 1);
-            const last = offs[ci + 1] - 1;
-            for (let r = offs[ci]; r <= last; r++) {
-                const b = bot(r);
-                if (b < minY) minY = b;
-                if (r < last && top(r + 1) !== b - 1) {
-                    quad(x, b, z, x + 1, b, z, x + 1, b, z + 1, x, b, z + 1, rgb(r), SHADE_BOTTOM, lB(r), 1, 1, 1, 1);
-                }
-            }
-        }
-    }
-
-    // ---- sides, greedy along each face line: key (lo, hi, light, ao, rgb) -> start ----
-    const K = (lo, hi, l, ao, c) => ((((lo + 128) * 512 + (hi + 128)) * 256 + l) * 4 + ao) * 16777216 + c;
-    for (let dir = 0; dir < 4; dir++) {
-        const alongZ = dir < 2;
-        const nOff = dir === 0 ? 1 : dir === 1 ? -1 : dir === 2 ? B : -B;
-        const shade = alongZ ? SHADE_X : SHADE_Z;
-        for (let line = 0; line < S; line++) {
+        for (let z = 0; z < S; z++) {
+            // ---- tops: greedy along x for faces with no corner AO; AO'd faces are emitted one by one ----
             let open = new Map();
-            for (let t = 0; t <= S; t++) {
+            for (let x = 0; x <= S; x++) {
                 const next = new Map();
-                if (t < S) {
-                    const x = alongZ ? line : t, z = alongZ ? t : line;
-                    const ci = (z + 1) * B + (x + 1), ni = ci + nOff;
-                    if (counts[ni] > 0) { // no data next door: leave the edge open instead of a wall to bedrock
-                        for (let r = offs[ci]; r < offs[ci + 1]; r++) {
-                            const c = rgb(r);
-                            sides(r, ni, (lo, hi, l, ao) => {
-                                const k = K(lo, hi, l, ao, c);
-                                if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, t);
-                            });
+                if (x < S) {
+                    const ci = (z + 1) * B + (x + 1);
+                    for (let j = set.offs[ci]; j < set.offs[ci + 1]; j++) {
+                        const r = set.list[j];
+                        const t = T[r];
+                        const y = t + 1, c = C[r], l = LA[r];
+                        if (solidAt(ci, y)) continue; // covered by the run above
+                        if (y > maxY) maxY = y;
+                        // corner occluders at height y (vanilla-style: two sides block the corner fully)
+                        const sW = solidAt(ci - 1, y), sE = solidAt(ci + 1, y), sN = solidAt(ci - B, y), sS = solidAt(ci + B, y);
+                        const aNW = (sW && sN) ? AO[0] : AO[3 - (sW + sN + solidAt(ci - B - 1, y))];
+                        const aSW = (sW && sS) ? AO[0] : AO[3 - (sW + sS + solidAt(ci + B - 1, y))];
+                        const aSE = (sE && sS) ? AO[0] : AO[3 - (sE + sS + solidAt(ci + B + 1, y))];
+                        const aNE = (sE && sN) ? AO[0] : AO[3 - (sE + sN + solidAt(ci - B + 1, y))];
+                        if (aNW === 1 && aSW === 1 && aSE === 1 && aNE === 1) {
+                            const k = `${t},${l},${c}`;
+                            if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, x);
+                        } else {
+                            quad(x, y, z, x, y, z + 1, x + 1, y, z + 1, x + 1, y, z, c, SHADE_TOP, l, aNW, aSW, aSE, aNE);
                         }
                     }
                 }
-                for (const [k, st] of open) {
-                    const c = k % 16777216;
-                    let a = Math.floor(k / 16777216);
-                    const ao = a % 4; a = Math.floor(a / 4);
-                    const l = a % 256; a = Math.floor(a / 256);
-                    const hi = (a % 512) - 128, lo = Math.floor(a / 512) - 128;
-                    const f = shade;
-                    const aLo = (ao & 1) ? SIDE_AO : 1, aHi = (ao & 2) ? SIDE_AO : 1;
-                    const s0 = st, s1 = t; // span [s0, s1) along the line
-                    if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, f, l, aLo, aHi, aHi, aLo);
-                    else if (dir === 1) quad(line, lo, s1, line, hi, s1, line, hi, s0, line, lo, s0, c, f, l, aLo, aHi, aHi, aLo);
-                    else if (dir === 2) quad(s1, lo, line + 1, s1, hi, line + 1, s0, hi, line + 1, s0, lo, line + 1, c, f, l, aLo, aHi, aHi, aLo);
-                    else quad(s0, lo, line, s0, hi, line, s1, hi, line, s1, lo, line, c, f, l, aLo, aHi, aHi, aLo);
+                for (const [k, sx] of open) {
+                    const [t, l, c] = k.split(",").map(Number);
+                    const y = t + 1;
+                    quad(sx, y, z, sx, y, z + 1, x, y, z + 1, x, y, z, c, SHADE_TOP, l, 1, 1, 1, 1);
                 }
                 open = next;
             }
-        }
-    }
 
-    const verts = n * 4;
-    const idx = verts > 65535 ? new Uint32Array(n * 6) : new Uint16Array(n * 6);
-    for (let i = 0, v = 0, j = 0; i < n; i++, v += 4, j += 6) {
-        idx[j] = v; idx[j + 1] = v + 1; idx[j + 2] = v + 2;
-        idx[j + 3] = v; idx[j + 4] = v + 2; idx[j + 5] = v + 3;
+            // ---- undersides of overhangs ----
+            if (bottoms) {
+                for (let x = 0; x < S; x++) {
+                    const ci = (z + 1) * B + (x + 1);
+                    const last = set.offs[ci + 1] - 1;
+                    for (let j = set.offs[ci]; j <= last; j++) {
+                        const r = set.list[j];
+                        const b = Bo[r];
+                        if (b < minY) minY = b;
+                        if (j < last && T[set.list[j + 1]] !== b - 1) {
+                            quad(x, b, z, x + 1, b, z, x + 1, b, z + 1, x, b, z + 1, C[r], SHADE_BOTTOM, LB[r], 1, 1, 1, 1);
+                        }
+                    }
+                }
+            } else {
+                for (let x = 0; x < S; x++) {
+                    const ci = (z + 1) * B + (x + 1);
+                    for (let j = set.offs[ci]; j < set.offs[ci + 1]; j++) minY = Math.min(minY, Bo[set.list[j]]);
+                }
+            }
+        }
+
+        // ---- sides, greedy along each face line: key (lo, hi, light, ao, rgba) -> start ----
+        for (let dir = 0; dir < 4; dir++) {
+            const alongZ = dir < 2;
+            const nOff = dir === 0 ? 1 : dir === 1 ? -1 : dir === 2 ? B : -B;
+            const shade = alongZ ? SHADE_X : SHADE_Z;
+            for (let line = 0; line < S; line++) {
+                let open = new Map();
+                for (let t = 0; t <= S; t++) {
+                    const next = new Map();
+                    if (t < S) {
+                        const x = alongZ ? line : t, z = alongZ ? t : line;
+                        const ci = (z + 1) * B + (x + 1), ni = ci + nOff;
+                        if (counts[ni] > 0) { // no data next door: leave the edge open instead of a wall to bedrock
+                            for (let j = set.offs[ci]; j < set.offs[ci + 1]; j++) {
+                                const r = set.list[j];
+                                const c = C[r];
+                                sides(r, ni, (lo, hi, l, ao) => {
+                                    const k = `${lo},${hi},${l},${ao},${c}`;
+                                    if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, t);
+                                });
+                            }
+                        }
+                    }
+                    for (const [k, st] of open) {
+                        const [lo, hi, l, ao, c] = k.split(",").map(Number);
+                        const aLo = (ao & 1) ? SIDE_AO : 1, aHi = (ao & 2) ? SIDE_AO : 1;
+                        const s0 = st, s1 = t; // span [s0, s1) along the line
+                        if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, shade, l, aLo, aHi, aHi, aLo);
+                        else if (dir === 1) quad(line, lo, s1, line, hi, s1, line, hi, s0, line, lo, s0, c, shade, l, aLo, aHi, aHi, aLo);
+                        else if (dir === 2) quad(s1, lo, line + 1, s1, hi, line + 1, s0, hi, line + 1, s0, lo, line + 1, c, shade, l, aLo, aHi, aHi, aLo);
+                        else quad(s0, lo, line, s0, hi, line, s1, hi, line, s1, lo, line, c, shade, l, aLo, aHi, aHi, aLo);
+                    }
+                    open = next;
+                }
+            }
+        }
+
+        if (!n) return null;
+        const verts = n * 4;
+        const idx = verts > 65535 ? new Uint32Array(n * 6) : new Uint16Array(n * 6);
+        for (let i = 0, v = 0, j = 0; i < n; i++, v += 4, j += 6) {
+            idx[j] = v; idx[j + 1] = v + 1; idx[j + 2] = v + 2;
+            idx[j + 3] = v; idx[j + 4] = v + 2; idx[j + 5] = v + 3;
+        }
+        return {
+            pos: pos.slice(0, n * 12), col: col.slice(0, n * 16), light: lig.slice(0, n * 8), idx,
+            quads: n, minY, maxY,
+        };
     }
-    return {
-        pos: pos.slice(0, n * 12), col: col.slice(0, n * 16), light: lig.slice(0, n * 8), idx,
-        quads: n, minY: n ? minY : 0, maxY: n ? maxY : 0,
-    };
 }

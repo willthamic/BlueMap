@@ -40,6 +40,10 @@ results: `notes/lod-engine.md`. This folder is dev scaffolding for the `lod` bra
   transition into it still use lowres, which keeps loading as before (clicks and `terrainHeightAt` use it too).
 - LOD, hires and markers share a far plane of 1e6 while LOD is drawn, so their depths compare; the log depth buffer
   covers it.
+- Water: translucent runs (alpha < 255: water, ice, glass) are kept as their own run above the floor at every
+  level (`LodMerge`, and `mergeColumns` in the spike). The worker builds a second mesh for them, drawn after hires
+  with the hires water texture and animation for the surface pattern. Opaque faces under water are kept, so lake
+  beds and shore walls show through; deep floors come out darker because their stored light is low.
 - The integrated webserver already serves `lod/<L>/x../z...lod` through `MapStorageRequestHandler`, gzip encoded.
   With client decompression on (static hosting) the viewer requests `.lod.gz` and inflates it in the worker.
 
@@ -76,11 +80,13 @@ Spike fixes for 26.x worlds, found on this test:
 
 1. Try it on a real GPU and a phone (screenshots so far are from software rendering).
 2. M2 leftovers: a quality setting (reuse the lowres distance slider for `errorThreshold`), clicks and popups on LOD
-   terrain, revalidating LOD sections in `clearTileCache`, and the seam where flat LOD water meets textured hires water.
+   terrain, revalidating LOD sections in `clearTileCache`, and water side faces (their texture coordinates are a rough guess).
 3. M3: SQL storage and `sql.php`, purge and delete, config docs, neighbour border updates under incremental renders.
 
 ## Things to double-check
 
+- A force render doesn't rebuild coarse levels when level 0 comes out the same: unchanged sections aren't saved,
+  so nothing cascades. After changing `LodMerge`, delete the map's `lod` folder before re-rendering.
 - `LodBlockColors` takes each model's largest unrotated UP face. Sideways logs show their end texture, and fences
   or thin blocks below 25% coverage are dropped.
 - Enclosed air with sky light 0 is filled in dimensions with skylight, the same as the spike's sealed-cave rule.

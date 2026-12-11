@@ -269,25 +269,58 @@ function mergeColumns(children, step, maxRuns) {
         const m = merged[merged.length - 1];
         if (m && m[1] - v[0] - 1 < step) m[1] = v[1]; else merged.push([v[0], v[1]]);
     }
+    // Translucent runs (alpha < 255: water, ice, glass) stay their own run on top of the floor below them, so the
+    // viewer can draw them in a see-through pass at every level. Their color only averages translucent children.
     const out = [];
+    const avgColor = list => {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (const c of list) { r += c & 255; g += (c >>> 8) & 255; b += (c >>> 16) & 255; a += c >>> 24; }
+        const n = list.length;
+        return ((Math.round(a / n) << 24) | (Math.round(b / n) << 16) | (Math.round(g / n) << 8) | Math.round(r / n)) >>> 0;
+    };
+    const push = (top, bottom, rgba, la, lb) => {
+        if (out.length / RUN >= maxRuns) { out[out.length - 4] = bottom; out[out.length - 1] = lb; return; }
+        out.push(top, bottom, rgba, la, lb);
+    };
     for (const [top, bottom] of merged) {
-        // color and light above: from each child's highest run overlapping this one; light below: its lowest
-        let n = 0, r = 0, g = 0, b = 0, a = 0;
-        const la = [], lb = [];
+        // per child: its runs overlapping this one; translucent ones on top are the "water" part
+        let n = 0;
+        const lb = [];
+        const wetColors = [], wetLa = [], wetLb = [], wetBottoms = [], floorColors = [], floorLa = [];
+        const dryColors = [], dryLa = [];
         for (const col of present) {
             let first = -1, last = -1;
             for (let i = 0; i < col.length; i += RUN) {
                 if (col[i + 1] <= top && col[i] >= bottom) { if (first < 0) first = i; last = i; }
             }
             if (first < 0) continue;
-            const c = col[first + 2];
-            r += c & 255; g += (c >>> 8) & 255; b += (c >>> 16) & 255; a += c >>> 24; n++;
-            la.push(col[first + 3]); lb.push(col[last + 4]);
+            n++;
+            lb.push(col[last + 4]);
+            let i = first;
+            if (col[first + 2] >>> 24 < 255) {
+                wetColors.push(col[first + 2]); wetLa.push(col[first + 3]);
+                while (i + RUN <= last && col[i + RUN + 2] >>> 24 < 255) i += RUN;
+                wetBottoms.push(Math.max(col[i + 1], bottom)); wetLb.push(col[i + 4]);
+                i += RUN;
+                if (i <= last) { floorColors.push(col[i + 2]); floorLa.push(col[i + 3]); }
+            }
+            // the topmost opaque run, else the top run
+            let k = first;
+            while (k < last && col[k + 2] >>> 24 < 255) k += RUN;
+            dryColors.push(col[k + 2]); dryLa.push(col[k + 3]);
         }
         if (!n) continue;
-        const rgba = ((Math.round(a / n) << 24) | (Math.round(b / n) << 16) | (Math.round(g / n) << 8) | Math.round(r / n)) >>> 0;
-        if (out.length / RUN >= maxRuns) { out[out.length - 4] = bottom; out[out.length - 1] = avgLight(lb); continue; }
-        out.push(top, bottom, rgba, avgLight(la), avgLight(lb));
+        if (wetColors.length * 2 >= n) {
+            const wb = Math.round(wetBottoms.reduce((x, y) => x + y, 0) / wetBottoms.length);
+            if (floorColors.length && wb > bottom) {
+                push(top, wb, avgColor(wetColors), avgLight(wetLa), avgLight(wetLb));
+                push(wb - 1, bottom, avgColor(floorColors), avgLight(floorLa), avgLight(lb));
+            } else {
+                push(top, bottom, avgColor(wetColors), avgLight(wetLa), avgLight(lb));
+            }
+        } else {
+            push(top, bottom, avgColor(dryColors), avgLight(dryLa), avgLight(lb));
+        }
     }
     return out.length ? out : null;
 }

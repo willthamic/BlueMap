@@ -159,7 +159,14 @@ export class Map {
 								}
 
 				if (this.data.lod) {
-					const lodManager = new LodManager(`${this.data.mapDataRoot}/lod`, uniforms, this.data.clientDecompression);
+					const water = textures.findIndex(t => t.resourcePath === "minecraft:block/water_still");
+					const lodManager = new LodManager(
+						`${this.data.mapDataRoot}/lod`,
+						uniforms,
+						this.data.clientDecompression,
+						water >= 0 ? this.hiresMaterial[water] : null,
+						water >= 0 ? textures[water].color : null
+					);
 					return lodManager.load()
 						.then(() => this.lodManager = lodManager)
 						.catch(error => {
