@@ -43,10 +43,10 @@ const AO = [0.5, 0.65, 0.82, 1.0];
 const SIDE_AO = 0.72;
 
 self.onmessage = async (e) => {
-    const { id, url } = e.data;
+    const { id, url, revalidate } = e.data;
     try {
-        // revalidate: the browser may hold a copy cached for a day from while the section was still rendering
-        const res = await fetch(url, { cache: "no-cache" });
+        // the webserver lets browsers cache map files for a day, so check with it once per session, like the tiles
+        const res = await fetch(url, { cache: revalidate ? "no-cache" : "default" });
         if (res.status === 204 || res.status === 404) {
             self.postMessage({ id, ok: true, opaque: null, water: null, bytes: 0 });
             return;

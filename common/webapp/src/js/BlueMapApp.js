@@ -446,6 +446,11 @@ export class BlueMapApp {
             }
         });
 
+        this.mapEventSource.addEventListener("lod", ({ data }) => {
+            const parsed = JSON.parse(data);
+            map.lodManager?.reloadSection(parsed.level, parsed.x, parsed.z);
+        });
+
         this.mapEventSource.addEventListener("player", ({ data }) => {
             this.playerMarkerManager.updateFromData(JSON.parse(data));
         });

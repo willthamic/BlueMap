@@ -30,6 +30,8 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -41,6 +43,7 @@ public class LodManager {
     private final MapStorage storage;
     private final LodLayer[] layers;
     private final AtomicBoolean indexChanged = new AtomicBoolean(false);
+    private final List<SectionUpdateListener> sectionUpdateListeners = new CopyOnWriteArrayList<>();
 
     public LodManager(MapStorage storage, int maxLevel) {
         this.storage = storage;
@@ -49,10 +52,31 @@ public class LodManager {
             this.layers[level] = new LodLayer(
                     storage.lodSections(level), level,
                     level == maxLevel ? null : layers[level + 1],
-                    () -> indexChanged.set(true)
+                    () -> indexChanged.set(true),
+                    this::onSectionSaved
             );
         }
         for (LodLayer layer : layers) layer.loadIndex();
+    }
+
+    /**
+     * Called after a section was written or deleted, from the thread that saved it.
+     */
+    public void addSectionUpdateListener(SectionUpdateListener listener) {
+        sectionUpdateListeners.add(listener);
+    }
+
+    public void removeSectionUpdateListener(SectionUpdateListener listener) {
+        sectionUpdateListeners.remove(listener);
+    }
+
+    private void onSectionSaved(int level, int x, int z) {
+        for (SectionUpdateListener listener : sectionUpdateListeners) listener.onSectionUpdate(level, x, z);
+    }
+
+    @FunctionalInterface
+    public interface SectionUpdateListener {
+        void onSectionUpdate(int level, int x, int z);
     }
 
     public int getMaxLevel() {

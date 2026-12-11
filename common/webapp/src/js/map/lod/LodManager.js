@@ -61,6 +61,9 @@ export class LodManager {
 	 */
 	constructor(dataUrl, uniforms, clientDecompression, waterMaterial = null, waterAverage = null, onChange = () => {}) {
 		this.dataUrl = dataUrl;
+		/** urls already checked with the server this session, shared with the tile loaders; see MapViewer.clearTileCache
+		 * @type {Set<string> | undefined} */
+		this.revalidatedUrls = undefined;
 		this.clientDecompression = clientDecompression;
 		this.onChange = onChange;
 
@@ -169,6 +172,7 @@ export class LodManager {
 			}
 			return;
 		}
+		this.revalidatedUrls?.add(job.href);
 		this.ready.push({section, result: event.data});
 		this.onChange();
 	}
@@ -262,7 +266,7 @@ export class LodManager {
 
 		const section = this.request(node, 1e6 + node.L * 1e4 - dist);
 		section.lastUsed = this.frame;
-		if (section.state === "ready") {
+		if (section.state === "ready" || section.stale) {
 			out.push(section);
 			return true;
 		}
@@ -283,6 +287,9 @@ export class LodManager {
 			if (!this.exists.has(key)) continue;
 			const section = this.sections.get(key);
 			if (section?.state === "ready") {
+				section.lastUsed = this.frame;
+				out.push(section);
+			} else if (section?.stale) {
 				section.lastUsed = this.frame;
 				out.push(section);
 			} else if (section?.state !== "empty") {
@@ -313,11 +320,11 @@ export class LodManager {
 			if (!section || section.state !== "queued") continue;
 			section.state = "loading";
 			const id = this.nextId++;
-			this.pending.set(id, {key});
+			const href = this.sectionUrl(section.node);
+			this.pending.set(id, {key, href});
 			this.inflight++;
-			const {L, x, z} = section.node;
-			const url = `${this.dataUrl}/${L}/${pathFromCoords(x, z)}.lod` + (this.clientDecompression ? ".gz" : "");
-			this.workers[id % this.workers.length].postMessage({id, url: new URL(url, location.href).href});
+			const revalidate = this.revalidatedUrls ? !this.revalidatedUrls.has(href) : false;
+			this.workers[id % this.workers.length].postMessage({id, url: href, revalidate});
 		}
 	}
 
@@ -327,14 +334,21 @@ export class LodManager {
 			const {section, result} = this.ready.shift();
 			if (this.sections.get(this.key(section.node)) !== section) continue;
 			if (!result.opaque && !result.water) {
+				this.dropMeshes(section);
 				section.state = "empty";
+				this.requeueIfDirty(section);
 				continue;
 			}
-			section.gpuBytes = 0;
+			// a reloaded section takes over its old meshes' visibility, so it doesn't blink for a frame
+			const wasVisible = !!(section.mesh?.visible || section.waterMesh?.visible);
+			this.dropMeshes(section);
 			if (result.opaque) section.mesh = this.createMesh(section, result.opaque, this.material, this.scene);
 			if (result.water) section.waterMesh = this.createMesh(section, result.water, this.waterMaterial, this.waterScene);
+			if (section.mesh) section.mesh.visible = wasVisible;
+			if (section.waterMesh) section.waterMesh.visible = wasVisible;
 			section.state = "ready";
 			this.gpuBytes += section.gpuBytes;
+			this.requeueIfDirty(section);
 		}
 	}
 
@@ -372,6 +386,54 @@ export class LodManager {
 			if (section.lastUsed >= this.frame - 2) break;
 			this.removeSection(key, section);
 		}
+	}
+
+	/**
+	 * The server saved a new version of this section: fetch it again, past the browser cache. The old meshes stay
+	 * drawn until the new ones are uploaded.
+	 */
+	reloadSection(L, x, z) {
+		const key = this.key({L, x, z});
+		this.exists.add(key);
+		this.revalidatedUrls?.delete(this.sectionUrl({L, x, z}));
+		const section = this.sections.get(key);
+		if (!section) return;
+		if (section.state === "loading") {
+			section.dirty = true;
+		} else if (section.state !== "queued") {
+			section.stale = !!(section.mesh || section.waterMesh);
+			section.state = "queued";
+			section.failures = 0;
+		}
+		this.onChange();
+	}
+
+	requeueIfDirty(section) {
+		if (!section.dirty) return;
+		section.dirty = false;
+		section.stale = !!(section.mesh || section.waterMesh);
+		section.state = "queued";
+	}
+
+	dropMeshes(section) {
+		if (section.mesh) {
+			this.scene.remove(section.mesh);
+			section.mesh.geometry.dispose();
+			section.mesh = null;
+		}
+		if (section.waterMesh) {
+			this.waterScene.remove(section.waterMesh);
+			section.waterMesh.geometry.dispose();
+			section.waterMesh = null;
+		}
+		if (section.gpuBytes) this.gpuBytes -= section.gpuBytes;
+		section.gpuBytes = 0;
+		section.stale = false;
+	}
+
+	sectionUrl({L, x, z}) {
+		return new URL(`${this.dataUrl}/${L}/${pathFromCoords(x, z)}.lod` + (this.clientDecompression ? ".gz" : ""),
+			location.href).href;
 	}
 
 	removeSection(key, section) {

@@ -55,17 +55,22 @@ public class LodLayer {
     private final int level;
     @Nullable private final LodLayer nextLayer;
     private final Runnable onIndexChange;
+    private final LodManager.SectionUpdateListener onSaved;
 
     private final LoadingCache<Long, LodSection> weakInstanceCache;
     private final LoadingCache<Long, LodSection> cache;
     private final Map<Long, LodSection> pending = new ConcurrentHashMap<>();
     private final Set<Long> index = ConcurrentHashMap.newKeySet();
 
-    public LodLayer(GridStorage storage, int level, @Nullable LodLayer nextLayer, Runnable onIndexChange) {
+    public LodLayer(
+            GridStorage storage, int level, @Nullable LodLayer nextLayer,
+            Runnable onIndexChange, LodManager.SectionUpdateListener onSaved
+    ) {
         this.storage = storage;
         this.level = level;
         this.nextLayer = nextLayer;
         this.onIndexChange = onIndexChange;
+        this.onSaved = onSaved;
 
         // one instance per section while it is referenced anywhere
         this.weakInstanceCache = Caches.with()
@@ -162,6 +167,7 @@ public class LodLayer {
 
         boolean indexChanged = empty ? index.remove(key) : index.add(key);
         if (indexChanged) onIndexChange.run();
+        onSaved.onSectionUpdate(level, section.getX(), section.getZ());
 
         if (nextLayer != null) mergeIntoNext(section);
         return true;
