@@ -25,8 +25,9 @@
 
 // Frame-time benchmark for the 3D LOD view. Open the map with ?bench in the URL (before the #). It holds a few
 // fixed camera poses with LOD on, LOD off and LOD at 1x pixel ratio, then flies the camera across the map, and
-// shows frame times split by render pass. GPU times need EXT_disjoint_timer_query_webgl2; without it each pass
-// ends with gl.finish(), so its CPU time includes the GPU work.
+// shows frame times split by render pass. GPU times need EXT_disjoint_timer_query_webgl2. Without it, ?bench=finish
+// ends each pass with gl.finish(), so its CPU time includes the GPU work; that also stalls the pipeline, so the
+// frame rates of such a run are lower than normal.
 
 export class FramePerf {
 
@@ -37,6 +38,7 @@ export class FramePerf {
 		this.pending = [];
 		this.current = null;
 		this.pass = null;
+		this.finish = !this.ext && new URLSearchParams(location.search).get("bench") === "finish";
 	}
 
 	frameStart(renderer) {
@@ -62,7 +64,7 @@ export class FramePerf {
 			this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
 			this.current.gpuWaiting++;
 			this.pending.push({frame: this.current, name: pass.name, query: pass.query});
-		} else if (!this.ext) {
+		} else if (this.finish) {
 			this.gl.finish();
 		}
 		this.current.cpu[pass.name] = performance.now() - pass.t;
@@ -214,7 +216,7 @@ function show(results, meta) {
 	div.style.cssText = "position:fixed;left:8px;right:8px;bottom:8px;max-height:60%;overflow:auto;z-index:10000;" +
 		"background:rgba(0,0,0,0.85);color:#fff;font:11px monospace;padding:8px;white-space:pre";
 	div.textContent = `LOD benchmark  ${meta.gpu}  buffer ${meta.width}x${meta.height}  dpr ${meta.dpr}  ` +
-		`gpu timers: ${meta.gpuTimers ? "yes" : "no (gl.finish per pass)"}\nAll times in ms per frame.\n\n${table}\n\n`;
+		`gpu timers: ${meta.gpuTimers ? "yes" : meta.finish ? "no (gl.finish per pass)" : "no (cpu times only)"}\nAll times in ms per frame.\n\n${table}\n\n`;
 	const json = document.createElement("textarea");
 	json.style.cssText = "width:100%;height:80px;font:10px monospace";
 	json.value = JSON.stringify({meta, results});
@@ -242,7 +244,7 @@ export async function runLodBench(app) {
 			// coarser LOD picks: how much of the cost is triangle count
 			const lod = viewer.map.lodManager;
 			const threshold = lod.errorThreshold;
-			for (const t of [3, 6]) {
+			for (const t of [1.5, 6]) {
 				lod.errorThreshold = t;
 				await settle(app, 15000);
 				results.push(await measure(app, perf, `${pose} lod err${t}`, 3000));
@@ -289,6 +291,8 @@ export async function runLodBench(app) {
 		height: gl.drawingBufferHeight,
 		dpr: window.devicePixelRatio,
 		gpuTimers: !!perf.ext,
+		finish: perf.finish,
+		errorThreshold: viewer.map.lodManager?.errorThreshold,
 		userAgent: navigator.userAgent,
 	};
 	window.lodBenchResult = {meta, results};

@@ -64,8 +64,9 @@ export class LodManager {
 		this.clientDecompression = clientDecompression;
 		this.onChange = onChange;
 
-		// pixels on screen per column before a finer level is used
-		this.errorThreshold = 1.5;
+		// screen points (CSS pixels) per column before a finer level is used. Measured on an M1 at retina
+		// resolution, 1.5 drew about 12M triangles in a mid-distance view (16 fps), 3 about half that.
+		this.errorThreshold = 3;
 
 		this.scene = new Scene();
 		this.scene.autoUpdate = false;
@@ -168,7 +169,7 @@ export class LodManager {
 	 * @param camera {PerspectiveCamera} already shifted by (-shiftX, -shiftZ), like the scene will be
 	 * @param shiftX {number}
 	 * @param shiftZ {number}
-	 * @param screenHeight {number} drawing buffer height in pixels
+	 * @param screenHeight {number} canvas height in CSS pixels, so detail doesn't scale with the pixel ratio
 	 */
 	update(camera, shiftX, shiftZ, screenHeight) {
 		if (!this.loaded) return;
