@@ -45,7 +45,8 @@ const SIDE_AO = 0.72;
 self.onmessage = async (e) => {
     const { id, url } = e.data;
     try {
-        const res = await fetch(url);
+        // revalidate: the browser may hold a copy cached for a day from while the section was still rendering
+        const res = await fetch(url, { cache: "no-cache" });
         if (res.status === 204 || res.status === 404) {
             self.postMessage({ id, ok: true, opaque: null, water: null, bytes: 0 });
             return;
