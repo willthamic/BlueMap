@@ -193,9 +193,14 @@ export class LodManager {
 			if (section.waterMesh) section.waterMesh.visible = true;
 		}
 
+		const t0 = performance.now();
 		this.pump();
+		const t1 = performance.now();
 		this.upload();
+		const t2 = performance.now();
 		this.evict();
+		// read by the benchmark (util/LodBench.js)
+		this.timings = {pump: t1 - t0, upload: t2 - t1, evict: performance.now() - t2, drawn: drawn.length};
 
 		for (const scene of [this.scene, this.waterScene]) {
 			scene.position.set(-shiftX, 0, -shiftZ);
