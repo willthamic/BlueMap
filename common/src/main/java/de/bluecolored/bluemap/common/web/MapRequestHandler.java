@@ -54,6 +54,7 @@ public class MapRequestHandler extends RoutingRequestHandler implements Closeabl
         if (useSSE) {
             map.getHiresModelManager().addTileUpdateListener(tile -> onTileUpdate(tile, 0));
             map.getLowresTileManager().addTileUpdateListener(this::onTileUpdate);
+            if (map.getLodManager() != null) map.getLodManager().addSectionUpdateListener(this::onLodSectionUpdate);
         }
     }
 
@@ -112,6 +113,10 @@ public class MapRequestHandler extends RoutingRequestHandler implements Closeabl
                 broadcaster.removeUpdateListener(callback);
             }
         });
+    }
+
+    private void onLodSectionUpdate(int level, int x, int z) {
+        sseConnections.broadcast("lod", "{\"level\":" + level + ",\"x\":" + x + ",\"z\":" + z + "}");
     }
 
     private void onTileUpdate(Vector2i tile, int lod) {

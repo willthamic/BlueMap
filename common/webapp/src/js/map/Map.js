@@ -167,6 +167,7 @@ export class Map {
 						water >= 0 ? this.hiresMaterial[water] : null,
 						water >= 0 ? textures[water].color : null
 					);
+					lodManager.revalidatedUrls = revalidatedUrls;
 					return lodManager.load()
 						.then(() => this.lodManager = lodManager)
 						.catch(error => {

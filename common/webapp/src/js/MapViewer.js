@@ -509,6 +509,7 @@ export class MapViewer {
 				this.map.lowresTileManager[i].tileLoader.revalidatedUrls = this.revalidatedUrls;
 			}
 			this.map.hiresTileManager.tileLoader.revalidatedUrls = this.revalidatedUrls;
+			if (this.map.lodManager) this.map.lodManager.revalidatedUrls = this.revalidatedUrls;
 		}
 	}
 
