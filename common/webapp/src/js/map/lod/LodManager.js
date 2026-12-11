@@ -257,7 +257,30 @@ export class LodManager {
 			out.push(section);
 			return true;
 		}
-		return section.state === "empty";
+		if (section.state === "empty") return true;
+		// still loading: after zooming out, finer sections from before usually still cover this node
+		return this.fallback(node, out);
+	}
+
+	/**
+	 * Collects already loaded descendants of node. Returns true if they cover it completely.
+	 */
+	fallback(node, out) {
+		if (node.L === 0) return false;
+		let all = true;
+		for (let dz = 0; dz < 2; dz++) for (let dx = 0; dx < 2; dx++) {
+			const child = {L: node.L - 1, x: node.x * 2 + dx, z: node.z * 2 + dz};
+			const key = this.key(child);
+			if (!this.exists.has(key)) continue;
+			const section = this.sections.get(key);
+			if (section?.state === "ready") {
+				section.lastUsed = this.frame;
+				out.push(section);
+			} else if (section?.state !== "empty") {
+				all = this.fallback(child, out) && all;
+			}
+		}
+		return all;
 	}
 
 	request(node, priority) {
