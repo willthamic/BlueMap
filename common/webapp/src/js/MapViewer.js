@@ -368,7 +368,7 @@ export class MapViewer {
 				this.camera.far = 1000000;
 				this.camera.updateProjectionMatrix();
 				perf?.begin("lodUpdate");
-				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.height);
+				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight);
 				perf?.begin("lodDraw");
 				this.renderer.render(this.map.lodManager.scene, this.camera);
 				perf?.end();

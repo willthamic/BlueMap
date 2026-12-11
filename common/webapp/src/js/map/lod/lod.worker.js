@@ -74,6 +74,9 @@ function build(buf) {
     for (let i = 0; i < B * B; i++) offs[i + 1] = offs[i] + counts[i];
     const runCount = offs[B * B];
     const base = 16 + B * B;
+    // corner AO only at full detail: on coarser levels a column is several blocks wide, the darkening would
+    // smear across them, and it keeps faces from merging
+    const useAo = dv.getUint8(4) === 0;
     const v3 = String.fromCharCode(...new Uint8Array(buf, 0, 4)) === "LOD3";
     const RUN_BYTES = v3 ? 14 : 10;
     const T = new Int16Array(runCount), Bo = new Int16Array(runCount), C = new Uint32Array(runCount);
@@ -178,8 +181,19 @@ function build(buf) {
             if (cur > lo) emit(lo, cur, e > s ? LB[occ.list[e - 1]] : 0xF0, ceil ? 2 : 0);
         }
 
+        // top rectangles with no corner AO: key "sx,ex,top,light,rgba" -> first row
+        let rects = new Map(), rowRects = new Map();
+        function flushTops(done, z1) {
+            for (const [rk, z0] of done) {
+                const [sx, ex, t, l, c] = rk.split(",").map(Number);
+                const y = t + 1;
+                quad(sx, y, z0, sx, y, z1, ex, y, z1, ex, y, z0, c, SHADE_TOP, l, 1, 1, 1, 1);
+            }
+        }
+
         for (let z = 0; z < S; z++) {
-            // ---- tops: greedy along x for faces with no corner AO; AO'd faces are emitted one by one ----
+            // ---- tops: greedy along x, then strips merge across rows, for faces with no corner AO; AO'd faces
+            // are emitted one by one ----
             let open = new Map();
             for (let x = 0; x <= S; x++) {
                 const next = new Map();
@@ -192,11 +206,12 @@ function build(buf) {
                         if (solidAt(ci, y)) continue; // covered by the run above
                         if (y > maxY) maxY = y;
                         // corner occluders at height y (vanilla-style: two sides block the corner fully)
-                        const sW = solidAt(ci - 1, y), sE = solidAt(ci + 1, y), sN = solidAt(ci - B, y), sS = solidAt(ci + B, y);
-                        const aNW = (sW && sN) ? AO[0] : AO[3 - (sW + sN + solidAt(ci - B - 1, y))];
-                        const aSW = (sW && sS) ? AO[0] : AO[3 - (sW + sS + solidAt(ci + B - 1, y))];
-                        const aSE = (sE && sS) ? AO[0] : AO[3 - (sE + sS + solidAt(ci + B + 1, y))];
-                        const aNE = (sE && sN) ? AO[0] : AO[3 - (sE + sN + solidAt(ci - B + 1, y))];
+                        const sW = useAo && solidAt(ci - 1, y), sE = useAo && solidAt(ci + 1, y);
+                        const sN = useAo && solidAt(ci - B, y), sS = useAo && solidAt(ci + B, y);
+                        const aNW = !useAo ? 1 : (sW && sN) ? AO[0] : AO[3 - (sW + sN + solidAt(ci - B - 1, y))];
+                        const aSW = !useAo ? 1 : (sW && sS) ? AO[0] : AO[3 - (sW + sS + solidAt(ci + B - 1, y))];
+                        const aSE = !useAo ? 1 : (sE && sS) ? AO[0] : AO[3 - (sE + sS + solidAt(ci + B + 1, y))];
+                        const aNE = !useAo ? 1 : (sE && sN) ? AO[0] : AO[3 - (sE + sN + solidAt(ci - B + 1, y))];
                         if (aNW === 1 && aSW === 1 && aSE === 1 && aNE === 1) {
                             const k = `${t},${l},${c}`;
                             if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, x);
@@ -205,13 +220,19 @@ function build(buf) {
                         }
                     }
                 }
+                // a finished strip [sx, x) continues the same strip from the row before, or starts a rectangle
                 for (const [k, sx] of open) {
-                    const [t, l, c] = k.split(",").map(Number);
-                    const y = t + 1;
-                    quad(sx, y, z, sx, y, z + 1, x, y, z + 1, x, y, z, c, SHADE_TOP, l, 1, 1, 1, 1);
+                    const rk = `${sx},${x},${k}`;
+                    rowRects.set(rk, rects.has(rk) ? rects.get(rk) : z);
+                    rects.delete(rk);
                 }
                 open = next;
             }
+            flushTops(rects, z);
+            rects = rowRects;
+            rowRects = new Map();
+
+            if (z === S - 1) flushTops(rects, S);
 
             // ---- undersides of overhangs ----
             if (bottoms) {
@@ -252,6 +273,7 @@ function build(buf) {
                                 const r = set.list[j];
                                 const c = SC[r];
                                 sides(r, ni, (lo, hi, l, ao) => {
+                                    if (!useAo) ao = 0;
                                     const k = `${lo},${hi},${l},${ao},${c}`;
                                     if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, t);
                                 });
