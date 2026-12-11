@@ -37,7 +37,7 @@ import {
 	Vector3
 } from "three";
 import {pathFromCoords} from "../../util/Utils";
-import {LOD_FRAGMENT_SHADER, LOD_VERTEX_SHADER} from "./LodShader";
+import {LOD_FRAGMENT_SHADER, LOD_VERTEX_SHADER, LOD_WATER_FRAGMENT_SHADER} from "./LodShader";
 
 const WORKER_COUNT = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
 const MAX_INFLIGHT = WORKER_COUNT * 3;
@@ -55,9 +55,11 @@ export class LodManager {
 	 * @param dataUrl {string} the map's lod folder
 	 * @param uniforms {object} the map viewer's shared uniforms
 	 * @param clientDecompression {boolean}
+	 * @param waterMaterial {ShaderMaterial | null} the hires material of the water texture, for its texture and animation
+	 * @param waterAverage {number[] | null} that texture's average color
 	 * @param onChange {function} called when new geometry is ready to be drawn
 	 */
-	constructor(dataUrl, uniforms, clientDecompression, onChange = () => {}) {
+	constructor(dataUrl, uniforms, clientDecompression, waterMaterial = null, waterAverage = null, onChange = () => {}) {
 		this.dataUrl = dataUrl;
 		this.clientDecompression = clientDecompression;
 		this.onChange = onChange;
@@ -76,12 +78,31 @@ export class LodManager {
 			depthTest: true,
 		});
 
+		// translucent runs, drawn after hires
+		this.waterScene = new Scene();
+		this.waterScene.autoUpdate = false;
+		this.waterMaterial = new ShaderMaterial({
+			uniforms: waterMaterial ? {
+				...uniforms,
+				textureImage: waterMaterial.uniforms.textureImage,
+				animationFrameHeight: waterMaterial.uniforms.animationFrameHeight,
+				animationFrameIndex: waterMaterial.uniforms.animationFrameIndex,
+				textureAverage: {value: new Vector3(...(waterAverage ?? [1, 1, 1]).slice(0, 3))},
+			} : uniforms,
+			vertexShader: LOD_VERTEX_SHADER,
+			fragmentShader: waterMaterial ? LOD_WATER_FRAGMENT_SHADER : LOD_FRAGMENT_SHADER,
+			side: FrontSide,
+			transparent: true,
+			depthWrite: false,
+			depthTest: true,
+		});
+
 		this.sectionSize = 64;
 		this.roots = [];
 		this.exists = new Set();
 		this.loaded = false;
 
-		// key -> { state: "queued"|"loading"|"ready"|"empty", node, mesh, lastUsed, gpuBytes }
+		// key -> { state: "queued"|"loading"|"ready"|"empty", node, mesh, waterMesh, lastUsed, gpuBytes }
 		this.sections = new Map();
 		this.queue = new Map();
 		this.ready = [];
@@ -164,15 +185,21 @@ export class LodManager {
 		for (const root of this.roots) this.visit(root, drawn);
 		for (const section of this.sections.values()) {
 			if (section.mesh) section.mesh.visible = false;
+			if (section.waterMesh) section.waterMesh.visible = false;
 		}
-		for (const section of drawn) section.mesh.visible = true;
+		for (const section of drawn) {
+			if (section.mesh) section.mesh.visible = true;
+			if (section.waterMesh) section.waterMesh.visible = true;
+		}
 
 		this.pump();
 		this.upload();
 		this.evict();
 
-		this.scene.position.set(-shiftX, 0, -shiftZ);
-		this.scene.updateMatrixWorld(true);
+		for (const scene of [this.scene, this.waterScene]) {
+			scene.position.set(-shiftX, 0, -shiftZ);
+			scene.updateMatrixWorld(true);
+		}
 	}
 
 	key(node) {
@@ -260,35 +287,40 @@ export class LodManager {
 		while (this.ready.length && performance.now() - t0 < UPLOAD_BUDGET_MS) {
 			const {section, result} = this.ready.shift();
 			if (this.sections.get(this.key(section.node)) !== section) continue;
-			if (!result.quads) {
+			if (!result.opaque && !result.water) {
 				section.state = "empty";
 				continue;
 			}
-
-			const geometry = new BufferGeometry();
-			geometry.setAttribute("position", new BufferAttribute(result.pos, 3));
-			geometry.setAttribute("lodColor", new BufferAttribute(result.col, 4, true));
-			geometry.setAttribute("lodLight", new BufferAttribute(result.light, 2));
-			geometry.setIndex(new BufferAttribute(result.idx, 1));
-			const S = this.sectionSize;
-			geometry.boundingBox = new Box3(new Vector3(0, result.minY, 0), new Vector3(S, result.maxY, S));
-			geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
-
-			const {L, x, z} = section.node;
-			const scale = 1 << L;
-			const mesh = new Mesh(geometry, this.material);
-			mesh.position.set(x * S * scale, 0, z * S * scale);
-			mesh.scale.set(scale, 1, scale);
-			mesh.matrixAutoUpdate = false;
-			mesh.updateMatrix();
-			mesh.visible = false;
-			this.scene.add(mesh);
-
-			section.mesh = mesh;
+			section.gpuBytes = 0;
+			if (result.opaque) section.mesh = this.createMesh(section, result.opaque, this.material, this.scene);
+			if (result.water) section.waterMesh = this.createMesh(section, result.water, this.waterMaterial, this.waterScene);
 			section.state = "ready";
-			section.gpuBytes = result.pos.byteLength + result.col.byteLength + result.light.byteLength + result.idx.byteLength;
 			this.gpuBytes += section.gpuBytes;
 		}
+	}
+
+	createMesh(section, data, material, scene) {
+		const geometry = new BufferGeometry();
+		geometry.setAttribute("position", new BufferAttribute(data.pos, 3));
+		geometry.setAttribute("lodColor", new BufferAttribute(data.col, 4, true));
+		geometry.setAttribute("lodLight", new BufferAttribute(data.light, 2));
+		geometry.setIndex(new BufferAttribute(data.idx, 1));
+		const S = this.sectionSize;
+		geometry.boundingBox = new Box3(new Vector3(0, data.minY, 0), new Vector3(S, data.maxY, S));
+		geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
+
+		const {L, x, z} = section.node;
+		const scale = 1 << L;
+		const mesh = new Mesh(geometry, material);
+		mesh.position.set(x * S * scale, 0, z * S * scale);
+		mesh.scale.set(scale, 1, scale);
+		mesh.matrixAutoUpdate = false;
+		mesh.updateMatrix();
+		mesh.visible = false;
+		scene.add(mesh);
+
+		section.gpuBytes += data.pos.byteLength + data.col.byteLength + data.light.byteLength + data.idx.byteLength;
+		return mesh;
 	}
 
 	evict() {
@@ -307,8 +339,12 @@ export class LodManager {
 		if (section.mesh) {
 			this.scene.remove(section.mesh);
 			section.mesh.geometry.dispose();
-			this.gpuBytes -= section.gpuBytes;
 		}
+		if (section.waterMesh) {
+			this.waterScene.remove(section.waterMesh);
+			section.waterMesh.geometry.dispose();
+		}
+		if (section.gpuBytes) this.gpuBytes -= section.gpuBytes;
 		this.sections.delete(key);
 		this.queue.delete(key);
 	}
@@ -325,6 +361,7 @@ export class LodManager {
 		for (const worker of this.workers) worker.terminate();
 		this.workers = [];
 		this.material.dispose();
+		this.waterMaterial.dispose();
 	}
 
 }

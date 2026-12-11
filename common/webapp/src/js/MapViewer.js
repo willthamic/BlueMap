@@ -397,6 +397,9 @@ export class MapViewer {
 				this.renderer.render(this.map.hiresTileManager.sceneParent, this.camera);
 			}
 
+			// LOD water after hires, so hires terrain shows through it
+			if (useLod) this.renderer.render(this.map.lodManager.waterScene, this.camera);
+
 			this.camera.far = cameraFar;
 
 			// shift back
