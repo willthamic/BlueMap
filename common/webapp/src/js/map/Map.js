@@ -93,6 +93,8 @@ export class Map {
 
 		/** @type {ShaderMaterial[]} */
 		this.hiresMaterial = null;
+		/** uniform of all hires materials, set per tile by its {@link TileManager} */
+		this.hiresFade = {value: 1};
 		/** @type {ShaderMaterial} */
 		this.lowresMaterial = null;
 		/** @type {Texture[]} */
@@ -144,7 +146,7 @@ export class Map {
 									this.loadBlocker,
 									revalidatedUrls,
 									this.data.clientDecompression
-								), this.onTileLoad("hires"), this.onTileUnload("hires"), this.events);
+								), this.onTileLoad("hires"), this.onTileUnload("hires"), this.events, this.hiresFade);
 
 								this.lowresTileManager = [];
 								for (let i = 0; i < this.data.lowres.lodCount; i++) {
@@ -430,7 +432,8 @@ export class Map {
 						type: 't',
 						value: texture
 					},
-					...animationUniforms
+					...animationUniforms,
+					hiresFade: this.hiresFade
 				},
 				vertexShader: vertexShader,
 				fragmentShader: fragmentShader,
@@ -563,6 +566,21 @@ export class Map {
 		}
 
 		return false;
+	}
+
+	/**
+	 * @returns {boolean} true if this area (in blocks) lies completely on loaded hires tiles
+	 */
+	isCoveredByHires = (minX, minZ, maxX, maxZ) => {
+		const {tileSize, translate} = this.data.hires;
+		const tiles = this.hiresTileManager;
+		const x0 = Math.floor((minX - translate.x) / tileSize.x), x1 = Math.ceil((maxX - translate.x) / tileSize.x);
+		const z0 = Math.floor((minZ - translate.z) / tileSize.z), z1 = Math.ceil((maxZ - translate.z) / tileSize.z);
+		if (x1 - x0 > tiles.viewDistanceX * 2 + 1 || z1 - z0 > tiles.viewDistanceZ * 2 + 1) return false;
+		for (let x = x0; x < x1; x++) for (let z = z0; z < z1; z++) {
+			if (!tiles.isCovering(tiles.tiles.get(hashTile(x, z)))) return false;
+		}
+		return true;
 	}
 
 	hasView(view) {

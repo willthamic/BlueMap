@@ -29,18 +29,25 @@ export const LOD_VERTEX_SHADER = `
 #include <common>
 ${ShaderChunk.logdepthbuf_pars_vertex}
 
+attribute vec4 lodPosition; // w = sky light * 16 + block light
 attribute vec4 lodColor;
-attribute vec2 lodLight;
 
 varying vec4 vColor;
 varying vec2 vLight;
 varying vec3 vWorldPosition;
+#ifdef QUAD_FADE
+varying vec2 vSectionPosition;
+#endif
 
 void main() {
+#ifdef QUAD_FADE
+	vSectionPosition = lodPosition.xz;
+#endif
 	vColor = lodColor;
-	vLight = lodLight;
+	vLight.x = floor(lodPosition.w / 16.0);
+	vLight.y = lodPosition.w - vLight.x * 16.0;
 
-	vec4 worldPos = modelMatrix * vec4(position, 1.0);
+	vec4 worldPos = modelMatrix * vec4(lodPosition.xyz, 1.0);
 	#ifdef LIQUID_SURFACE
 	// hires draws a still water surface 2/16 below the block top. Sit just under it, so where both cover a pixel
 	// at the edge of the hires area, hires wins the depth test instead of the two blending twice
@@ -51,6 +58,25 @@ void main() {
 
 	${ShaderChunk.logdepthbuf_vertex}
 }
+`;
+
+// Shows each quadrant of a section only on a part of its pixels while it fades (see LodManager.showPicked). Positive
+// values fill the pattern from one end, negative ones from the other, so a section fading out with -(1 - f) draws
+// exactly the pixels that the one fading in with f leaves out.
+const QUAD_FADE = `
+#ifdef QUAD_FADE
+	vec2 quad = step(32.0, vSectionPosition);
+	float fade = mix(mix(quadFade.x, quadFade.y, quad.x), mix(quadFade.z, quadFade.w, quad.x), quad.y);
+	float noise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+	if (fade >= 0.0 ? noise >= fade : noise < 1.0 + fade) discard;
+#endif
+`;
+
+const QUAD_FADE_PARS = `
+#ifdef QUAD_FADE
+uniform vec4 quadFade;
+varying vec2 vSectionPosition;
+#endif
 `;
 
 // language=GLSL
@@ -77,8 +103,9 @@ uniform TileMap hiresTileMap;
 varying vec4 vColor;
 varying vec2 vLight;
 varying vec3 vWorldPosition;
-
+${QUAD_FADE_PARS}
 void main() {
+${QUAD_FADE}
 	// hires tiles take over where they are loaded
 	if (distance < 1000.0 && texture(hiresTileMap.map, ((vWorldPosition.xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos) / hiresTileMap.size + 0.5).r > 0.75) discard;
 
@@ -118,8 +145,9 @@ uniform vec3 textureAverage;
 varying vec4 vColor;
 varying vec2 vLight;
 varying vec3 vWorldPosition;
-
+${QUAD_FADE_PARS}
 void main() {
+${QUAD_FADE}
 	if (distance < 1000.0 && texture(hiresTileMap.map, ((vWorldPosition.xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos) / hiresTileMap.size + 0.5).r > 0.75) discard;
 
 	// tops get x/z, sides (one of x or z is constant there) get a mix with y

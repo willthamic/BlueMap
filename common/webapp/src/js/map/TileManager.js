@@ -32,13 +32,19 @@ export class TileManager {
     static tileMapSize = 100;
     static tileMapHalfSize = TileManager.tileMapSize / 2;
 
+    // loaded tiles that start being drawn in the same frame, since their geometry is sent to the GPU then
+    static maxNewTilesPerFrame = 2;
+
+    static fadeMs = 200;
+
     /**
      * @param tileLoader {TileLoader | LowresTileLoader}
      * @param onTileLoad {function(Tile)}
      * @param onTileUnload {function(Tile)}
      * @param events {EventTarget}
+     * @param fadeUniform {{value: number} | null} uniform of the tiles' materials that fades them, null to not fade
      */
-    constructor(tileLoader, onTileLoad = null, onTileUnload = null, events = null) {
+    constructor(tileLoader, onTileLoad = null, onTileUnload = null, events = null, fadeUniform = null) {
         Object.defineProperty( this, 'isTileManager', { value: true } );
 
         this.sceneParent = new Scene();
@@ -60,6 +66,17 @@ export class TileManager {
 
         //map of loaded tiles
         this.tiles = new Map();
+
+        // loaded tiles that aren't in the scene yet
+        this.arrivedTiles = new Set();
+        this.updateScheduled = false;
+
+        this.fadeUniform = fadeUniform;
+        // tile -> how far it is faded in
+        this.fadingIn = new Map();
+        // the same for tiles that already left this.tiles
+        this.fadingOut = new Map();
+        this.lastFadeUpdate = 0;
 
         // a canvas that keeps track of the loaded tiles, used for shaders
         this.tileMap = new TileMap(TileManager.tileMapSize, TileManager.tileMapSize);
@@ -95,7 +112,7 @@ export class TileManager {
 
             this.tileMap.setAll(TileMap.EMPTY);
             this.tiles.forEach(tile => {
-                if (!tile.loading && !tile.unloaded) {
+                if (this.isCovering(tile)) {
                     this.tileMap.setTile(tile.x - this.centerTile.x + TileManager.tileMapHalfSize, tile.z - this.centerTile.y + TileManager.tileMapHalfSize, TileMap.LOADED);
                 }
             });
@@ -117,8 +134,9 @@ export class TileManager {
                 tile.z + this.viewDistanceZ < this.centerTile.y ||
                 tile.z - this.viewDistanceZ > this.centerTile.y
             ) {
-                tile.unload();
                 map.delete(hash);
+                if (this.fadeUniform && tile.model && !this.arrivedTiles.has(tile)) this.fadeOut(tile);
+                else tile.unload();
             }
         });
     }
@@ -130,6 +148,7 @@ export class TileManager {
             tile.unload();
         });
         this.tiles.clear();
+        this.fadingOut.forEach((amount, tile) => tile.unload());
     }
 
     loadCloseTiles = () => {
@@ -211,14 +230,112 @@ export class TileManager {
     }
 
     handleLoadedTile = tile => {
-        this.tileMap.setTile(tile.x - this.centerTile.x + TileManager.tileMapHalfSize, tile.z - this.centerTile.y + TileManager.tileMapHalfSize, TileMap.LOADED);
+        // a reloaded tile has to replace its old version right away, or there would be a hole for some frames
+        if (tile.wasShown) {
+            this.showTile(tile);
+            return;
+        }
 
+        this.arrivedTiles.add(tile);
+        this.scheduleUpdate();
+    }
+
+    scheduleUpdate() {
+        if (this.updateScheduled) return;
+        this.updateScheduled = true;
+        requestAnimationFrame(this.updateShownTiles);
+    }
+
+    updateShownTiles = () => {
+        this.updateScheduled = false;
+
+        let shown = 0;
+        for (let tile of this.arrivedTiles) {
+            if (shown++ >= TileManager.maxNewTilesPerFrame) break;
+            this.arrivedTiles.delete(tile);
+            this.showTile(tile);
+        }
+
+        let now = performance.now();
+        // after a hang or a pause, still show the fade instead of jumping to its end
+        let step = Math.min(now - this.lastFadeUpdate, 50) / TileManager.fadeMs;
+        this.lastFadeUpdate = now;
+        this.fadingIn.forEach((amount, tile) => {
+            if (amount + step < 1) {
+                this.fadingIn.set(tile, amount + step);
+                return;
+            }
+            this.fadingIn.delete(tile);
+            this.setFade(tile, null);
+            this.markTile(tile, TileMap.LOADED);
+        });
+        this.fadingOut.forEach((amount, tile) => {
+            if (amount > step) this.fadingOut.set(tile, amount - step);
+            else tile.unload();
+        });
+
+        if (this.arrivedTiles.size || this.fadingIn.size || this.fadingOut.size) this.scheduleUpdate();
+    }
+
+    showTile(tile) {
         this.scene.add(tile.model);
+        if (this.fadeUniform && !tile.wasShown) {
+            // the terrain below stays until the tile is fully there
+            this.fadingIn.set(tile, 0);
+            this.setFade(tile, this.fadingIn);
+        } else {
+            this.markTile(tile, TileMap.LOADED);
+        }
+        tile.wasShown = true;
         this.onTileLoad(tile);
     }
 
+    fadeOut(tile) {
+        this.fadingOut.set(tile, this.fadingIn.get(tile) ?? 1);
+        this.fadingIn.delete(tile);
+        this.setFade(tile, this.fadingOut);
+        this.markTile(tile, TileMap.EMPTY);
+        this.scheduleUpdate();
+    }
+
+    /**
+     * Makes the tile render with its amount from this map, or fully if that is null. All tiles share their materials,
+     * so the uniform is changed just for this tile's draw calls.
+     */
+    setFade(tile, amounts) {
+        if (!amounts) {
+            delete tile.model.onBeforeRender;
+            delete tile.model.onAfterRender;
+            return;
+        }
+        tile.model.onBeforeRender = (renderer, scene, camera, geometry, material) => {
+            this.fadeUniform.value = amounts.get(tile) ?? 1;
+            material.uniformsNeedUpdate = true;
+        };
+        tile.model.onAfterRender = (renderer, scene, camera, geometry, material) => {
+            this.fadeUniform.value = 1;
+            material.uniformsNeedUpdate = true;
+        };
+    }
+
+    markTile(tile, state) {
+        this.tileMap.setTile(tile.x - this.centerTile.x + TileManager.tileMapHalfSize, tile.z - this.centerTile.y + TileManager.tileMapHalfSize, state);
+    }
+
+    /**
+     * @returns {boolean} true if this tile is loaded, in the scene and not fading, so it hides what is below
+     */
+    isCovering(tile) {
+        return !!tile?.model && !this.arrivedTiles.has(tile) && !this.fadingIn.has(tile);
+    }
+
     handleUnloadedTile = tile => {
-        this.tileMap.setTile(tile.x - this.centerTile.x + TileManager.tileMapHalfSize, tile.z - this.centerTile.y + TileManager.tileMapHalfSize, TileMap.EMPTY);
+        // never shown, so there is nothing to take away
+        if (this.arrivedTiles.delete(tile)) return;
+
+        // the same place may have a new tile again after a fade
+        if (!this.fadingOut.delete(tile)) this.markTile(tile, TileMap.EMPTY);
+        this.fadingIn.delete(tile);
 
         this.scene.remove(tile.model);
         this.onTileUnload(tile);

@@ -41,6 +41,7 @@ uniform float animationFrameIndex;
 uniform float animationInterpolationFrameIndex;
 uniform float animationInterpolation;
 uniform bool chunkBorders;
+uniform float hiresFade;
 
 varying vec3 vPosition;
 varying vec3 vWorldPosition;
@@ -53,6 +54,8 @@ varying float vBlocklight;
 //varying float vDistance;
 
 void main() {
+	// draws a tile only on a part of its pixels while it fades in or out, see TileManager
+	if (hiresFade < 1.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) >= hiresFade) discard;
 
 	vec4 color = texture(textureImage, vec2(vUv.x, animationFrameHeight * (vUv.y + animationFrameIndex)));
 	if (animationInterpolation > 0.0) {

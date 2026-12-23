@@ -63,7 +63,7 @@ self.onmessage = async (e) => {
         }
         const { opaque, water } = build(data);
         const transfer = [];
-        for (const m of [opaque, water]) if (m) transfer.push(m.pos.buffer, m.col.buffer, m.light.buffer, m.idx.buffer);
+        for (const m of [opaque, water]) if (m) transfer.push(m.pos.buffer, m.col.buffer);
         self.postMessage({ id, ok: true, opaque, water, bytes }, transfer);
     } catch (err) {
         self.postMessage({ id, ok: false, error: String(err) });
@@ -117,7 +117,8 @@ function build(buf) {
     // draws the runs in set; occ decides what hides their faces. Bottoms only for the opaque mesh.
     function mesh(set, occ, bottoms) {
         let cap = 4096, n = 0; // quads
-        let pos = new Int16Array(cap * 12), col = new Uint8Array(cap * 16), lig = new Uint8Array(cap * 8);
+        // 4 values per vertex: x, y, z and light, since GPUs want each vertex aligned to 4 bytes
+        let pos = new Int16Array(cap * 16), col = new Uint8Array(cap * 16);
         let minY = 32767, maxY = -32768;
         const aoTmp = [1, 1, 1, 1];
 
@@ -125,15 +126,14 @@ function build(buf) {
         function quad(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, c, f, l, a0, a1, a2, a3) {
             if (n === cap) {
                 cap *= 2;
-                const p2 = new Int16Array(cap * 12); p2.set(pos); pos = p2;
+                const p2 = new Int16Array(cap * 16); p2.set(pos); pos = p2;
                 const c2 = new Uint8Array(cap * 16); c2.set(col); col = c2;
-                const l2 = new Uint8Array(cap * 8); l2.set(lig); lig = l2;
             }
-            const p = n * 12;
-            pos[p] = ax; pos[p + 1] = ay; pos[p + 2] = az;
-            pos[p + 3] = bx; pos[p + 4] = by; pos[p + 5] = bz;
-            pos[p + 6] = cx; pos[p + 7] = cy; pos[p + 8] = cz;
-            pos[p + 9] = dx; pos[p + 10] = dy; pos[p + 11] = dz;
+            const p = n * 16;
+            pos[p] = ax; pos[p + 1] = ay; pos[p + 2] = az; pos[p + 3] = l;
+            pos[p + 4] = bx; pos[p + 5] = by; pos[p + 6] = bz; pos[p + 7] = l;
+            pos[p + 8] = cx; pos[p + 9] = cy; pos[p + 10] = cz; pos[p + 11] = l;
+            pos[p + 12] = dx; pos[p + 13] = dy; pos[p + 14] = dz; pos[p + 15] = l;
             const r = (c & 255) * f, g = ((c >>> 8) & 255) * f, b = ((c >>> 16) & 255) * f, a = c >>> 24;
             const q = n * 16;
             aoTmp[0] = a0; aoTmp[1] = a1; aoTmp[2] = a2; aoTmp[3] = a3;
@@ -142,8 +142,6 @@ function build(buf) {
                 col[q + k * 4 + 1] = Math.min(255, g * aoTmp[k]);
                 col[q + k * 4 + 2] = Math.min(255, b * aoTmp[k]);
                 col[q + k * 4 + 3] = a;
-                lig[n * 8 + k * 2] = l >> 4;
-                lig[n * 8 + k * 2 + 1] = l & 15;
             }
             n++;
         }
@@ -306,14 +304,8 @@ function build(buf) {
         }
 
         if (!n) return null;
-        const verts = n * 4;
-        const idx = verts > 65535 ? new Uint32Array(n * 6) : new Uint16Array(n * 6);
-        for (let i = 0, v = 0, j = 0; i < n; i++, v += 4, j += 6) {
-            idx[j] = v; idx[j + 1] = v + 1; idx[j + 2] = v + 2;
-            idx[j + 3] = v; idx[j + 4] = v + 2; idx[j + 5] = v + 3;
-        }
         return {
-            pos: pos.slice(0, n * 12), col: col.slice(0, n * 16), light: lig.slice(0, n * 8), idx,
+            pos: pos.slice(0, n * 16), col: col.slice(0, n * 16),
             quads: n, minY, maxY,
         };
     }

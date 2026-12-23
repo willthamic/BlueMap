@@ -36,7 +36,8 @@ import {
 	Scene,
 	ShaderMaterial,
 	Sphere,
-	Vector3
+	Vector3,
+	Vector4
 } from "three";
 import {pathFromCoords} from "../../util/Utils";
 import {LOD_FRAGMENT_SHADER, LOD_VERTEX_SHADER, LOD_WATER_FRAGMENT_SHADER} from "./LodShader";
@@ -44,8 +45,42 @@ import {LOD_FRAGMENT_SHADER, LOD_VERTEX_SHADER, LOD_WATER_FRAGMENT_SHADER} from 
 const WORKER_COUNT = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
 const MAX_INFLIGHT = WORKER_COUNT * 3;
 const UPLOAD_BUDGET_MS = 4;
+// the time budget only sees the CPU side: many sections in one frame still stall the GPU
+const UPLOAD_BUDGET_BYTES = 3e6;
 const CACHE_LIMIT = 2500;
 const GPU_BUDGET = 300e6;
+const FADE_MS = 200;
+// An area is refined when its error gets this much above the threshold and coarsened when it gets this much below, so
+// small zooms back and forth don't switch levels each time. Evenly spread, to draw about as much as without it.
+const REFINE_FACTOR = 1.15;
+const COARSEN_FACTOR = 0.87;
+// sections this far (relative to their distance) outside of the view are already loaded and picked like visible ones
+const VIEW_MARGIN = 0.2;
+
+// All sections share their index (quads as the triangles 0,1,2 and 0,2,3), so only vertices go to the GPU for each.
+const quadIndices = {short: null, long: null};
+
+function quadIndex(quads) {
+	// WebGL2 reserves the Uint16 index 65535
+	const key = quads * 4 < 65536 ? "short" : "long";
+	if (!quadIndices[key] || quadIndices[key].count < quads * 6) {
+		const size = key === "short" ? 16383 : MathUtils.ceilPowerOfTwo(quads);
+		const index = key === "short" ? new Uint16Array(size * 6) : new Uint32Array(size * 6);
+		for (let i = 0, v = 0; i < index.length; i += 6, v += 4) {
+			index[i] = v; index[i + 1] = v + 1; index[i + 2] = v + 2;
+			index[i + 3] = v; index[i + 4] = v + 2; index[i + 5] = v + 3;
+		}
+		// sections already using a smaller one keep it
+		quadIndices[key] = new BufferAttribute(index, 1);
+	}
+	return quadIndices[key];
+}
+
+function disposeGeometry(geometry) {
+	// three.js would delete the shared index on the GPU too
+	geometry.setIndex(null);
+	geometry.dispose();
+}
 
 /**
  * Distant Horizons style terrain: 64x64 column sections in a quadtree of levels (level L has one column per 2^L
@@ -76,6 +111,7 @@ export class LodManager {
 		this.maxErrorThreshold = 12;
 		this.frameTimeAvg = 0;
 		this.frameSamples = 0;
+		this.fastSamples = 0;
 
 		this.scene = new Scene();
 		this.scene.autoUpdate = false;
@@ -92,6 +128,7 @@ export class LodManager {
 			stencilFunc: AlwaysStencilFunc,
 			stencilZPass: ReplaceStencilOp,
 		});
+		this.fadeMaterial = this.createFadeMaterial(this.material);
 
 		// translucent runs, drawn after hires
 		this.waterScene = new Scene();
@@ -112,14 +149,21 @@ export class LodManager {
 			depthWrite: false,
 			depthTest: true,
 		});
+		this.waterFadeMaterial = this.createFadeMaterial(this.waterMaterial);
 
 		this.sectionSize = 64;
 		this.roots = [];
 		this.exists = new Set();
+		// key -> node of the quadtree, created as they are visited
+		this.nodes = new Map();
 		this.loaded = false;
 
-		// key -> { state: "queued"|"loading"|"ready"|"empty", node, mesh, waterMesh, lastUsed, gpuBytes }
+		// key -> { state: "queued"|"loading"|"ready"|"empty", node, mesh, waterMesh, lastUsed, gpuBytes,
+		//          quads: the quadrants picked for drawing (bit x + 2z), fade: how far each quadrant is faded in }
 		this.sections = new Map();
+		// sections with a visible or fading quadrant
+		this.shown = new Set();
+		this.lastUpdate = 0;
 		this.queue = new Map();
 		this.ready = [];
 		this.inflight = 0;
@@ -143,8 +187,16 @@ export class LodManager {
 	}
 
 	/**
-	 * @returns {Promise<void>}
+	 * The same material, but drawing each quadrant of a section only as far as section.fade says.
 	 */
+	createFadeMaterial(material) {
+		const fadeMaterial = material.clone();
+		// clone() copies the uniforms, but they have to stay shared
+		fadeMaterial.uniforms = {...material.uniforms, quadFade: {value: new Vector4()}};
+		fadeMaterial.defines = {...material.defines, QUAD_FADE: 1};
+		return fadeMaterial;
+	}
+
 	/**
 	 * Trades detail for speed on slow devices: coarser when frames stay slow while the view moves, back towards
 	 * full detail once there is clear headroom. The gap between the two limits keeps detail from flipping back
@@ -161,12 +213,21 @@ export class LodManager {
 		// below 25 fps
 		if (this.frameTimeAvg > 40 && this.errorThreshold < this.maxErrorThreshold) {
 			this.errorThreshold = Math.min(this.maxErrorThreshold, this.errorThreshold * 1.25);
+			this.fastSamples = 0;
 		// above 45 fps
 		} else if (this.frameTimeAvg < 22 && this.errorThreshold > this.minErrorThreshold) {
+			// coming back is slower than going down, or detail keeps changing visibly while the view moves
+			if (++this.fastSamples < 4) return;
+			this.fastSamples = 0;
 			this.errorThreshold = Math.max(this.minErrorThreshold, this.errorThreshold / 1.1);
+		} else {
+			this.fastSamples = 0;
 		}
 	}
 
+	/**
+	 * @returns {Promise<void>}
+	 */
 	async load() {
 		const res = await fetch(this.dataUrl + "/index.json", {cache: "no-cache"});
 		if (!res.ok) throw new Error(`Failed to load the LOD index (${res.status})`);
@@ -179,7 +240,7 @@ export class LodManager {
 			for (const [x, z] of level.sections) this.exists.add(`${level.level}/${x}/${z}`);
 		}
 		if (maxLevel >= 0) {
-			this.roots = index.levels.find(l => l.level === maxLevel).sections.map(([x, z]) => ({L: maxLevel, x, z}));
+			this.roots = index.levels.find(l => l.level === maxLevel).sections.map(([x, z]) => this.node(maxLevel, x, z));
 		}
 		this.loaded = true;
 	}
@@ -216,8 +277,10 @@ export class LodManager {
 	 * @param shiftX {number}
 	 * @param shiftZ {number}
 	 * @param screenHeight {number} canvas height in CSS pixels, so detail doesn't scale with the pixel ratio
+	 * @param isCovered {function(number, number, number, number): boolean} whether hires hides this area (minX, minZ,
+	 * maxX, maxZ) completely
 	 */
-	update(camera, shiftX, shiftZ, screenHeight) {
+	update(camera, shiftX, shiftZ, screenHeight, isCovered = () => false) {
 		if (!this.loaded) return;
 		this.frame++;
 
@@ -229,16 +292,9 @@ export class LodManager {
 		this.projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
 		this.frustum.setFromProjectionMatrix(this.projScreen);
 
-		const drawn = [];
-		for (const root of this.roots) this.visit(root, drawn);
-		for (const section of this.sections.values()) {
-			if (section.mesh) section.mesh.visible = false;
-			if (section.waterMesh) section.waterMesh.visible = false;
-		}
-		for (const section of drawn) {
-			if (section.mesh) section.mesh.visible = true;
-			if (section.waterMesh) section.waterMesh.visible = true;
-		}
+		const picked = [];
+		for (const root of this.roots) this.visit(root, picked);
+		const drawn = this.showPicked(picked, isCovered);
 
 		const t0 = performance.now();
 		this.pump();
@@ -247,9 +303,10 @@ export class LodManager {
 		const t2 = performance.now();
 		this.evict();
 		// read by the benchmark (util/LodBench.js)
-		this.timings = {pump: t1 - t0, upload: t2 - t1, evict: performance.now() - t2, drawn: drawn.length};
+		this.timings = {pump: t1 - t0, upload: t2 - t1, evict: performance.now() - t2, drawn};
 
 		for (const scene of [this.scene, this.waterScene]) {
+			if (scene.position.x === -shiftX && scene.position.z === -shiftZ) continue;
 			scene.position.set(-shiftX, 0, -shiftZ);
 			scene.updateMatrixWorld(true);
 		}
@@ -260,80 +317,180 @@ export class LodManager {
 	}
 
 	/**
-	 * Collects what to draw for this node into out. Returns false if the node has nothing to show yet,
-	 * so the parent draws itself instead of leaving a hole.
+	 * @returns the quadtree node of this section
+	 */
+	node(L, x, z) {
+		const key = this.key({L, x, z});
+		let node = this.nodes.get(key);
+		if (!node) {
+			node = {L, x, z, key, children: null, refined: false};
+			this.nodes.set(key, node);
+		}
+		return node;
+	}
+
+	/**
+	 * @returns {(object | null)[]} the nodes of the four quadrants, null where the map has no data
+	 */
+	children(node) {
+		if (!node.children) {
+			node.children = [];
+			for (let dz = 0; dz < 2; dz++) for (let dx = 0; dx < 2; dx++) {
+				const L = node.L - 1, x = node.x * 2 + dx, z = node.z * 2 + dz;
+				node.children.push(this.exists.has(this.key({L, x, z})) ? this.node(L, x, z) : null);
+			}
+		}
+		return node.children;
+	}
+
+	/**
+	 * Collects what to draw for this node into out, as {section, quads} with the quadrants of the section to draw.
+	 * @returns {number} how much of the node that covers: 0 = nothing, 1 = a part, 2 = everything
 	 */
 	visit(node, out) {
 		const size = this.sectionSize << node.L;
 		const x0 = node.x * size, z0 = node.z * size;
-
-		this.box.min.set(x0 - this.shiftX, -64, z0 - this.shiftZ);
-		this.box.max.set(x0 + size - this.shiftX, 320, z0 + size - this.shiftZ);
 		const c = this.cameraPos;
 		const px = Math.max(x0, Math.min(c.x, x0 + size));
 		const pz = Math.max(z0, Math.min(c.z, z0 + size));
 		const py = Math.max(0, Math.min(c.y, 128));
 		const dist = Math.max(1, this.tmp.set(px - c.x, py - c.y, pz - c.z).length());
 
+		const margin = dist * VIEW_MARGIN;
+		this.box.min.set(x0 - this.shiftX - margin, -64, z0 - this.shiftZ - margin);
+		this.box.max.set(x0 + size - this.shiftX + margin, 320, z0 + size - this.shiftZ + margin);
 		if (!this.frustum.intersectsBox(this.box)) {
 			// off-screen: keep the coarse node around for when the camera turns, but don't refine
 			this.request(node, node.L * 1e4 - dist).lastUsed = this.frame;
-			return true;
+			return 2;
 		}
 
 		const error = (1 << node.L) * this.pxPerUnit / dist;
-		if (node.L > 0 && error > this.errorThreshold) {
-			const sub = [];
-			let all = true, any = false;
-			for (let dz = 0; dz < 2; dz++) for (let dx = 0; dx < 2; dx++) {
-				const child = {L: node.L - 1, x: node.x * 2 + dx, z: node.z * 2 + dz};
-				if (!this.exists.has(this.key(child))) continue;
-				any = true;
-				all = this.visit(child, sub) && all;
-			}
-			if (any && all) {
-				out.push(...sub);
-				return true;
-			}
-		}
+		node.refined = node.L > 0 && error > this.errorThreshold * (node.refined ? COARSEN_FACTOR : REFINE_FACTOR);
 
+		// also requested and kept while finer sections are drawn, to stand in for the ones that aren't loaded yet
 		const section = this.request(node, 1e6 + node.L * 1e4 - dist);
 		section.lastUsed = this.frame;
-		if (section.state === "ready" || section.stale) {
-			out.push(section);
-			return true;
+		const drawable = section.state === "ready" || section.stale;
+
+		if (!node.refined) {
+			if (drawable) {
+				out.push({section, quads: 15});
+				return 2;
+			}
+			if (section.state === "empty") return 2;
 		}
-		if (section.state === "empty") return true;
-		// still loading: after zooming out, finer sections from before usually still cover this node
-		return this.fallback(node, out);
+
+		// finer sections, also while this one is loading: after zooming out the ones from before still cover it
+		if (node.L === 0) return 0;
+		const children = this.children(node);
+		if (!node.refined || children.some(child => child)) {
+			let missing = 0, any = false;
+			for (let q = 0; q < 4; q++) {
+				if (!children[q]) continue;
+				const mark = out.length;
+				const covered = node.refined ? this.visit(children[q], out) : this.fallback(children[q], out);
+				if (covered > 0) any = true;
+				if (covered === 2) continue;
+				missing |= 1 << q;
+				if (drawable) out.length = mark;
+			}
+			if (!missing) return 2;
+			if (!drawable) return section.state === "empty" ? 2 : any ? 1 : 0;
+			out.push({section, quads: missing});
+			return 2;
+		}
+
+		if (drawable) out.push({section, quads: 15});
+		return drawable || section.state === "empty" ? 2 : 0;
 	}
 
 	/**
-	 * Collects already loaded descendants of node. Returns true if they cover it completely.
+	 * Collects already loaded sections of node and its descendants, returns the same as visit().
 	 */
 	fallback(node, out) {
-		if (node.L === 0) return false;
-		let all = true;
-		for (let dz = 0; dz < 2; dz++) for (let dx = 0; dx < 2; dx++) {
-			const child = {L: node.L - 1, x: node.x * 2 + dx, z: node.z * 2 + dz};
-			const key = this.key(child);
-			if (!this.exists.has(key)) continue;
-			const section = this.sections.get(key);
-			if (section?.state === "ready") {
+		const section = this.sections.get(node.key);
+		if (section?.state === "ready" || section?.stale) {
+			section.lastUsed = this.frame;
+			out.push({section, quads: 15});
+			return 2;
+		}
+		if (section?.state === "empty") return 2;
+		if (node.L === 0) return 0;
+		let all = true, any = false;
+		for (const child of this.children(node)) {
+			if (!child) continue;
+			const covered = this.fallback(child, out);
+			if (covered > 0) any = true;
+			if (covered < 2) all = false;
+		}
+		return all ? 2 : any ? 1 : 0;
+	}
+
+	/**
+	 * Shows the picked sections and hides the others, fading each quadrant that changes. The section fading out and
+	 * the one fading in at the same place share out the pixels between them (see LodShader), so there are no gaps.
+	 * @returns {number} the number of sections to draw
+	 */
+	showPicked(picked, isCovered) {
+		const now = performance.now();
+		// after a hang or a pause, still show the fade instead of jumping to its end
+		const step = Math.min(now - this.lastUpdate, 50) / FADE_MS;
+		this.lastUpdate = now;
+
+		for (const section of this.shown) section.quads = 0;
+		for (const {section, quads} of picked) {
+			section.quads = quads;
+			this.shown.add(section);
+		}
+
+		let drawn = 0, fading = false;
+		for (const section of this.shown) {
+			const fade = section.fade ??= new Vector4();
+			let full = true, visible = false;
+			for (let q = 0; q < 4; q++) {
+				const wanted = section.quads >> q & 1;
+				const value = fade.getComponent(q);
+				let amount = Math.abs(value);
+				// the sign says which half of the pixels goes first, it may only change at the ends of a fade
+				let sign = value < 0 ? -1 : 1;
+				if (amount === 0) sign = 1;
+				if (amount === 1) sign = -1;
+				if (amount !== wanted) {
+					amount = wanted ? Math.min(1, amount + step) : Math.max(0, amount - step);
+					if (amount !== wanted) fading = true;
+				}
+				if (amount > 0) visible = true;
+				if (amount < 1) full = false;
+				fade.setComponent(q, sign * amount);
+			}
+			if (visible) {
 				section.lastUsed = this.frame;
-				out.push(section);
-			} else if (section?.stale) {
-				section.lastUsed = this.frame;
-				out.push(section);
-			} else if (section?.state !== "empty") {
-				all = this.fallback(child, out) && all;
+				const {L, x, z} = section.node, size = this.sectionSize << L;
+				const x0 = x * size, z0 = z * size;
+				this.box.min.set(x0 - this.shiftX, -64, z0 - this.shiftZ);
+				this.box.max.set(x0 + size - this.shiftX, 320, z0 + size - this.shiftZ);
+				// don't process its triangles if it was only picked for the margin around the view, or if hires hides it
+				if (!this.frustum.intersectsBox(this.box) || isCovered(x0, z0, x0 + size, z0 + size)) visible = false;
+				else drawn++;
+			} else {
+				this.shown.delete(section);
+			}
+			if (section.mesh) {
+				section.mesh.visible = visible;
+				section.mesh.material = full ? this.material : this.fadeMaterial;
+			}
+			if (section.waterMesh) {
+				section.waterMesh.visible = visible;
+				section.waterMesh.material = full ? this.waterMaterial : this.waterFadeMaterial;
 			}
 		}
-		return all;
+		if (fading) this.onChange();
+		return drawn;
 	}
 
 	request(node, priority) {
-		const key = this.key(node);
+		const key = node.key;
 		let section = this.sections.get(key);
 		if (!section) {
 			section = {state: "queued", node, lastUsed: 0};
@@ -363,9 +520,10 @@ export class LodManager {
 
 	upload() {
 		const t0 = performance.now();
-		while (this.ready.length && performance.now() - t0 < UPLOAD_BUDGET_MS) {
+		let bytes = 0;
+		while (this.ready.length && bytes < UPLOAD_BUDGET_BYTES && performance.now() - t0 < UPLOAD_BUDGET_MS) {
 			const {section, result} = this.ready.shift();
-			if (this.sections.get(this.key(section.node)) !== section) continue;
+			if (this.sections.get(section.node.key) !== section) continue;
 			if (!result.opaque && !result.water) {
 				this.dropMeshes(section);
 				section.state = "empty";
@@ -381,16 +539,17 @@ export class LodManager {
 			if (section.waterMesh) section.waterMesh.visible = wasVisible;
 			section.state = "ready";
 			this.gpuBytes += section.gpuBytes;
+			bytes += section.gpuBytes;
 			this.requeueIfDirty(section);
 		}
 	}
 
 	createMesh(section, data, material, scene) {
 		const geometry = new BufferGeometry();
-		geometry.setAttribute("position", new BufferAttribute(data.pos, 3));
+		geometry.setAttribute("lodPosition", new BufferAttribute(data.pos, 4));
 		geometry.setAttribute("lodColor", new BufferAttribute(data.col, 4, true));
-		geometry.setAttribute("lodLight", new BufferAttribute(data.light, 2));
-		geometry.setIndex(new BufferAttribute(data.idx, 1));
+		geometry.setIndex(quadIndex(data.quads));
+		geometry.setDrawRange(0, data.quads * 6);
 		const S = this.sectionSize;
 		geometry.boundingBox = new Box3(new Vector3(0, data.minY, 0), new Vector3(S, data.maxY, S));
 		geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
@@ -403,9 +562,15 @@ export class LodManager {
 		mesh.matrixAutoUpdate = false;
 		mesh.updateMatrix();
 		mesh.visible = false;
+		mesh.onBeforeRender = (renderer, scene, camera, geometry, material) => {
+			if (!material.uniforms.quadFade) return;
+			material.uniforms.quadFade.value.copy(section.fade);
+			material.uniformsNeedUpdate = true;
+		};
 		scene.add(mesh);
+		mesh.updateMatrixWorld(true);
 
-		section.gpuBytes += data.pos.byteLength + data.col.byteLength + data.light.byteLength + data.idx.byteLength;
+		section.gpuBytes += data.pos.byteLength + data.col.byteLength;
 		return mesh;
 	}
 
@@ -427,7 +592,10 @@ export class LodManager {
 	 */
 	reloadSection(L, x, z) {
 		const key = this.key({L, x, z});
-		this.exists.add(key);
+		if (!this.exists.has(key)) {
+			this.exists.add(key);
+			for (const node of this.nodes.values()) node.children = null;
+		}
 		this.revalidatedUrls?.delete(this.sectionUrl({L, x, z}));
 		const section = this.sections.get(key);
 		if (!section) return;
@@ -451,12 +619,12 @@ export class LodManager {
 	dropMeshes(section) {
 		if (section.mesh) {
 			this.scene.remove(section.mesh);
-			section.mesh.geometry.dispose();
+			disposeGeometry(section.mesh.geometry);
 			section.mesh = null;
 		}
 		if (section.waterMesh) {
 			this.waterScene.remove(section.waterMesh);
-			section.waterMesh.geometry.dispose();
+			disposeGeometry(section.waterMesh.geometry);
 			section.waterMesh = null;
 		}
 		if (section.gpuBytes) this.gpuBytes -= section.gpuBytes;
@@ -472,13 +640,14 @@ export class LodManager {
 	removeSection(key, section) {
 		if (section.mesh) {
 			this.scene.remove(section.mesh);
-			section.mesh.geometry.dispose();
+			disposeGeometry(section.mesh.geometry);
 		}
 		if (section.waterMesh) {
 			this.waterScene.remove(section.waterMesh);
-			section.waterMesh.geometry.dispose();
+			disposeGeometry(section.waterMesh.geometry);
 		}
 		if (section.gpuBytes) this.gpuBytes -= section.gpuBytes;
+		this.shown.delete(section);
 		this.sections.delete(key);
 		this.queue.delete(key);
 	}
@@ -495,7 +664,9 @@ export class LodManager {
 		for (const worker of this.workers) worker.terminate();
 		this.workers = [];
 		this.material.dispose();
+		this.fadeMaterial.dispose();
 		this.waterMaterial.dispose();
+		this.waterFadeMaterial.dispose();
 	}
 
 }

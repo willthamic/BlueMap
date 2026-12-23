@@ -385,7 +385,9 @@ export class MapViewer {
 			let lodDrawn = false;
 			const drawLod = () => {
 				perf?.begin("lodUpdate");
-				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight);
+				// same condition as in the LOD shader
+				const isCovered = this.controlsManager.distance < 1000 ? this.map.isCoveredByHires : undefined;
+				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight, isCovered);
 				perf?.begin("lodDraw");
 				this.renderer.render(this.map.lodManager.scene, this.camera);
 				perf?.begin("lowres");
