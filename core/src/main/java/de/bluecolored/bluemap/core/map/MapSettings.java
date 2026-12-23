@@ -75,6 +75,13 @@ public interface MapSettings extends RenderSettings {
 
     boolean isCheckForRemovedRegions();
 
+    /**
+     * Save hires tiles in PRBM format version 2 (smaller, needs a webapp that can read it)
+     */
+    default boolean isHiresFormatV2() {
+        return false;
+    }
+
     @Override
     default boolean isSaveHiresLayer() {
         return isEnableHires();

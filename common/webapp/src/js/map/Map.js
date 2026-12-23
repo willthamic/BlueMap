@@ -423,7 +423,7 @@ export class Map {
 
 			this.loadedTextures.push(texture);
 
-			let material = new ShaderMaterial({
+			let parameters = {
 				uniforms: {
 					...uniforms,
 					textureImage: {
@@ -440,10 +440,14 @@ export class Map {
 				vertexColors: true,
 				side: FrontSide,
 				wireframe: false,
-			});
+			};
 
+			let material = new ShaderMaterial(parameters);
 			material.needsUpdate = true;
 			materials[i] = material;
+
+			// the second half is for PRBM version 2 tiles, which store uv and light differently (same uniforms, texture and animation)
+			materials[textures.length + i] = new ShaderMaterial({ ...parameters, defines: { PRBM_V2: '' } });
 		}
 
 		return materials;

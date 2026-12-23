@@ -88,6 +88,7 @@ public class Commands {
 
         // register commands
         Stream.of(
+                new ConvertTilesCommand(plugin),
                 new DebugCommand(plugin),
                 new FreezeCommand(plugin),
                 new HelpCommand(plugin),
