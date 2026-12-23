@@ -96,12 +96,12 @@ public class BlueMapService implements Closeable {
             WebFilesManager webFilesManager = getWebFilesManager();
 
             // update web-app files
-            // (an older webapp can not read hires-format-v2 tiles and stops loading hires tiles when it gets some)
-            boolean needsBundledWebapp = config.getMapConfigs().values().stream().anyMatch(MapConfig::isHiresFormatV2);
+            // An unedited webapp of another BlueMap version is replaced too: an old one can't use what this version
+            // writes (hires-format-v2 tiles stop it loading hires tiles), and swapping the jar should be enough to update.
             if (force || webFilesManager.filesNeedUpdate()) {
                 webFilesManager.updateFiles();
-            } else if (needsBundledWebapp && webFilesManager.filesOutdated() && !webFilesManager.filesEdited()) {
-                Logger.global.logInfo("Updating the webapp files, because hires-format-v2 needs the webapp of this BlueMap version.");
+            } else if (webFilesManager.filesOutdated() && !webFilesManager.filesEdited()) {
+                Logger.global.logInfo("Updating the webapp files to the ones of this BlueMap version.");
                 webFilesManager.updateFiles();
             }
 
