@@ -343,6 +343,7 @@ export class MapViewer {
 		this.renderer.render(this.skyboxScene, this.skyboxCamera);
 		this.renderer.clearDepth();
 
+		let restoreFar;
 		if (this.map && this.map.isLoaded) {
 
 			this.map.animations.forEach(animation => animation.step(delta))
@@ -423,7 +424,9 @@ export class MapViewer {
 			if (useLod) this.renderer.render(this.map.lodManager.waterScene, this.camera);
 			perf?.end();
 
-			this.camera.far = cameraFar;
+			// with LOD the markers below still need the shared far plane, or their log depth doesn't line up with the terrain
+			if (useLod) restoreFar = cameraFar;
+			else this.camera.far = cameraFar;
 
 			// shift back
 			this.camera.position.x += sX;
@@ -436,6 +439,8 @@ export class MapViewer {
 		this.renderer.render(this.markers, this.camera);
 		this.css2dRenderer.render(this.markers, this.camera);
 		perf?.end();
+
+		if (restoreFar !== undefined) this.camera.far = restoreFar;
 
 		perf?.frameEnd(this.renderer);
 	}
