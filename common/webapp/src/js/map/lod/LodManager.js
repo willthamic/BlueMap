@@ -70,6 +70,10 @@ export class LodManager {
 		// screen points (CSS pixels) per column before a finer level is used. Measured on an M1 at retina
 		// resolution, 1.5 drew about 12M triangles in a mid-distance view (16 fps), 3 about half that.
 		this.errorThreshold = 3;
+		this.minErrorThreshold = 3;
+		this.maxErrorThreshold = 12;
+		this.frameTimeAvg = 0;
+		this.frameSamples = 0;
 
 		this.scene = new Scene();
 		this.scene.autoUpdate = false;
@@ -134,6 +138,28 @@ export class LodManager {
 	/**
 	 * @returns {Promise<void>}
 	 */
+	/**
+	 * Trades detail for speed on slow devices: coarser when frames stay slow while the view moves, back towards
+	 * full detail once there is clear headroom. The gap between the two limits keeps detail from flipping back
+	 * and forth, and decisions are made only every 30 frames so newly loaded sections can settle in first.
+	 * @param ms {number} time since the previous frame, only for frames drawn back to back
+	 */
+	adaptToFrameTime(ms) {
+		// a single long hitch (tab switch, GC) shouldn't count as much as steady lag
+		ms = Math.min(ms, 100);
+		this.frameTimeAvg = this.frameSamples === 0 ? ms : this.frameTimeAvg * 0.9 + ms * 0.1;
+		if (++this.frameSamples < 30) return;
+		this.frameSamples = 0;
+
+		// below 25 fps
+		if (this.frameTimeAvg > 40 && this.errorThreshold < this.maxErrorThreshold) {
+			this.errorThreshold = Math.min(this.maxErrorThreshold, this.errorThreshold * 1.25);
+		// above 45 fps
+		} else if (this.frameTimeAvg < 22 && this.errorThreshold > this.minErrorThreshold) {
+			this.errorThreshold = Math.max(this.minErrorThreshold, this.errorThreshold / 1.1);
+		}
+	}
+
 	async load() {
 		const res = await fetch(this.dataUrl + "/index.json", {cache: "no-cache"});
 		if (!res.ok) throw new Error(`Failed to load the LOD index (${res.status})`);

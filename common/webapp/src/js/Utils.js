@@ -31,8 +31,8 @@ export const round = (value, precision) => {
     return Math.round(value * f) / f;
 }
 
-export const fetchHocon = async (url) => {
-    return fetch(url)
+export const fetchHocon = async (url, init = undefined) => {
+    return fetch(url, init)
         .then((res) => res.text())
         .then((value) => parseHocon(value));
 }

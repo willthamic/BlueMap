@@ -26,7 +26,8 @@ export async function setLanguage(lang) {
 async function loadLanguage(lang) {
 	try {
 		if (!i18n.availableLocales.includes(lang)) {
-			let messages = await fetchHocon(`./lang/${lang}.conf`);
+			// revalidate so a webapp update doesn't show raw keys from a language file cached before it
+			let messages = await fetchHocon(`./lang/${lang}.conf`, {cache: "no-cache"});
 			i18n.setLocaleMessage(lang, messages);
 		}
 	} catch (e) {
