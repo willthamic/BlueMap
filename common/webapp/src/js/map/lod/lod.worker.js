@@ -39,8 +39,10 @@ const S = 64, B = 66;
 const LIGHT_DIR = [1 / Math.sqrt(1.25), 0.5 / Math.sqrt(1.25)];
 const SHADE_TOP = 1.0, SHADE_BOTTOM = 0.4;
 const SHADE_X = 1 - LIGHT_DIR[0] * 0.4, SHADE_Z = 1 - LIGHT_DIR[1] * 0.4;
-const AO = [0.5, 0.65, 0.82, 1.0];
-const SIDE_AO = 0.72;
+// hires AO: 0.25 darker per occluding neighbor, at most 3. Weaker values made LOD look flat next to hires.
+const AO = [0.25, 0.5, 0.75, 1.0];
+// a wall's foot touches two occluders in hires (the block in front below and its diagonal)
+const SIDE_AO = 0.5;
 
 self.onmessage = async (e) => {
     const { id, url, revalidate } = e.data;
@@ -171,7 +173,8 @@ function build(buf) {
                 if (nt < cur) {
                     // air gap [max(nt, lo), cur): light is sampled at its floor (above neighbour run k) and its ceiling
                     // (below the run above it, or open sky); use the brighter so deep but open walls don't go black
-                    const floor = nt > lo;
+                    // nt === lo is a crease too: the neighbour ends right under this run, e.g. under a grass block on dirt
+                    const floor = nt >= lo;
                     const lf = LA[k], lc = j > s ? LB[occ.list[j - 1]] : 0xF0;
                     const l = (Math.max(lf >> 4, lc >> 4) << 4) | Math.max(lf & 15, lc & 15);
                     emit(Math.max(nt, lo), cur, l, (floor ? 1 : 0) | (ceil ? 2 : 0));
