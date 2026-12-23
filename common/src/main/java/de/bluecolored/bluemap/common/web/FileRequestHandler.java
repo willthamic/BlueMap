@@ -146,6 +146,9 @@ public class FileRequestHandler extends HttpGetHandler {
         String contentType = toContentType(filetype);
         response.setHeader("Content-Type", contentType);
 
+        // the page names its versioned assets, so a stale cached copy would keep loading an old webapp after an update
+        if (filePath.getFileName().toString().equals("index.html")) response.setHeader("Cache-Control", "no-cache");
+
         //send response
         try {
             response.setBody(Files.newInputStream(filePath));
