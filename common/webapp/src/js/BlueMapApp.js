@@ -95,6 +95,8 @@ export class BlueMapApp {
         this.mainMenu = reactive(new MainMenu());
 
         this.appState = reactive({
+            // switches addons add to the settings menu: {id, label, on, onChange(on)}; the addon stores its own setting
+            addonSwitches: [],
             controls: {
                 state: "perspective",
                 mouseSensitivity: 1,

@@ -60,10 +60,11 @@ public class LodBlockColors {
     private static final float MIN_ALPHA = 64f / 255f;
 
     /**
-     * Brightness of a top face sunk 1/16 into its block (dirt path, farmland). Hires shades it from the full blocks
-     * around it, which makes a path about 20% darker than its texture where both were compared.
+     * Brightness of a top face sunk 1/16 into its block (dirt path, farmland). Hires shades only its edges, from the
+     * full blocks around it. On average that is about 20% darker, but a flat color that dark turns a tan path brown,
+     * so this only hints at it.
      */
-    static final float INSET_TOP = 0.8f;
+    static final float INSET_TOP = 0.92f;
 
     /**
      * Brightness of what shows through the holes of a cutout texture (leaves): faces further in, which hires draws

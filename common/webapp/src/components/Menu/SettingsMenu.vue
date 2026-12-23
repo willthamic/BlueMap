@@ -57,6 +57,7 @@
     </Group>
 
     <SwitchButton v-if="mapViewer.map && mapViewer.map.lod" :on="mapViewer.lodEnabled" @action="$bluemap.mapViewer.setLodEnabled(!mapViewer.lodEnabled); $bluemap.saveUserSettings();">{{ $t("lod.button") }}</SwitchButton>
+    <SwitchButton v-for="s of appState.addonSwitches" :key="s.id" :on="s.on" @action="s.on = !s.on; s.onChange && s.onChange(s.on)">{{ s.label }}</SwitchButton>
 
     <SwitchButton :on="mapViewer.uniforms.chunkBorders.value" @action="switchChunkBorders(); $bluemap.saveUserSettings();">{{ $t("chunkBorders.button") }}</SwitchButton>
 
