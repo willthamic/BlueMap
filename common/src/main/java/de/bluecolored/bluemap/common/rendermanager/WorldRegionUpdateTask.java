@@ -205,7 +205,11 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                 case RENDER -> {
                     TileState failedState = checkTileRenderPreconditions(tile);
                     if (failedState != null){
-                        map.unrenderTile(tile);
+                        // Chunks that exist but aren't finished (Paper saves upgraded chunks around players before
+                        // lighting them) or couldn't be read keep the tile they had. Their state makes the next
+                        // change to those chunks render the tile again.
+                        if (failedState != TileState.MISSING_LIGHT && failedState != TileState.CHUNK_ERROR)
+                            map.unrenderTile(tile);
                         yield failedState;
                     }
 
