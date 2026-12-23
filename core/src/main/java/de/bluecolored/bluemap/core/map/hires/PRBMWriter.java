@@ -43,7 +43,7 @@ public class PRBMWriter implements Closeable {
     private static final int HEADER_BITS = 0b0_0_0_00111; // indexed (no) _ indices-type (-) _ endianness (little) _ attribute-nr (7)
 
     // version 2 stores uv as multiples of 1/UV_STEPS, which keeps the texel edges of power-of-two textures up to 32768 px exact
-    private static final int UV_STEPS = 32768;
+    static final int UV_STEPS = 32768;
 
     // bytes per value, by attribute encoding
     private static final int[] ENCODING_SIZE = { 0, 4, 0, 1, 2, 0, 4, 1, 2, 0, 4 };

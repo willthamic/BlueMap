@@ -158,6 +158,19 @@ public class PRBMWriterTest {
     }
 
     @Test
+    public void testConvertVersion1() throws IOException {
+        ArrayTileModel model = new ArrayTileModel(4);
+        model.add(4);
+        triangle(model, 0, 1, 0,0,0, 1,0,0, 1,0,1);
+        triangle(model, 1, 1, 0,0,0, 1,0,1, 0,0,1);
+        triangle(model, 2, 2, 0,1,0, 1,1,0, 1,1,1);
+        assertArrayEquals(write(model, true), PRBMConverter.toVersion2(write(model, false)));
+
+        ArrayTileModel empty = new ArrayTileModel(0);
+        assertArrayEquals(write(empty, true), PRBMConverter.toVersion2(write(empty, false)));
+    }
+
+    @Test
     public void testEmptyModel() throws IOException {
         byte[] v2 = write(new ArrayTileModel(0), true);
         ByteBuffer in = ByteBuffer.wrap(v2).order(ByteOrder.LITTLE_ENDIAN);
