@@ -23,20 +23,19 @@
  * THE SOFTWARE.
  */
 import {
+	AlwaysStencilFunc,
 	Box3,
 	BufferAttribute,
 	BufferGeometry,
-	DataTexture,
 	FrontSide,
 	Frustum,
 	MathUtils,
 	Matrix4,
 	Mesh,
-	NearestFilter,
+	ReplaceStencilOp,
 	Scene,
 	ShaderMaterial,
 	Sphere,
-	Vector2,
 	Vector3
 } from "three";
 import {pathFromCoords} from "../../util/Utils";
@@ -87,6 +86,11 @@ export class LodManager {
 			side: FrontSide,
 			depthWrite: true,
 			depthTest: true,
+			// marks drawn pixels, so lowres only fills in where there is no LOD (see MapViewer.render)
+			stencilWrite: true,
+			stencilRef: 1,
+			stencilFunc: AlwaysStencilFunc,
+			stencilZPass: ReplaceStencilOp,
 		});
 
 		// translucent runs, drawn after hires
@@ -177,34 +181,7 @@ export class LodManager {
 		if (maxLevel >= 0) {
 			this.roots = index.levels.find(l => l.level === maxLevel).sections.map(([x, z]) => ({L: maxLevel, x, z}));
 		}
-		this.coverage = this.createCoverage(index.levels.find(l => l.level === 0)?.sections ?? []);
 		this.loaded = true;
-	}
-
-	/**
-	 * One texel per level 0 section, set where LOD data exists, so lowres can fill in only the rest
-	 * @param sections {number[][]}
-	 */
-	createCoverage(sections) {
-		if (!sections.length) return null;
-		let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
-		for (const [x, z] of sections) {
-			minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-			minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
-		}
-		const width = maxX - minX + 1, height = maxZ - minZ + 1;
-		const data = new Uint8Array(width * height * 4);
-		for (const [x, z] of sections) data[((z - minZ) * width + (x - minX)) * 4] = 255;
-		const map = new DataTexture(data, width, height);
-		map.magFilter = NearestFilter;
-		map.minFilter = NearestFilter;
-		map.flipY = false;
-		map.needsUpdate = true;
-		return {
-			map,
-			origin: new Vector2(minX * this.sectionSize, minZ * this.sectionSize),
-			size: new Vector2(width * this.sectionSize, height * this.sectionSize),
-		};
 	}
 
 	onWorkerMessage = event => {
@@ -519,7 +496,6 @@ export class LodManager {
 		this.workers = [];
 		this.material.dispose();
 		this.waterMaterial.dispose();
-		this.coverage?.map.dispose();
 	}
 
 }

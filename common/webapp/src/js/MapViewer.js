@@ -71,14 +71,6 @@ export class MapViewer {
 						translate: new Vector2(),
 						pos: new Vector2(),
 					}
-				},
-				lodCoverage: {
-					value: {
-						map: null,
-						enabled: false,
-						origin: new Vector2(),
-						size: new Vector2(1, 1),
-					}
 				}
 			},
 			superSampling: 1,
@@ -105,6 +97,8 @@ export class MapViewer {
 			sortObjects: true,
 			preserveDrawingBuffer: true,
 			logarithmicDepthBuffer: true,
+			// for 3D LOD, see render()
+			stencil: true,
 		});
 		this.renderer.autoClear = false;
 		this.renderer.uniforms = this.data.uniforms;
@@ -378,22 +372,25 @@ export class MapViewer {
 			}
 			this.camera.updateProjectionMatrix();
 
-			// 3D LOD replaces lowres in the perspective and free-flight views, and lowres only fills in where there is
-			// no LOD data. One far plane for lowres, LOD, hires and markers keeps their depth comparable; the
-			// logarithmic depth buffer has the precision for it.
+			// 3D LOD replaces lowres in the perspective and free-flight views. LOD marks the pixels it draws in the
+			// stencil buffer and the finest lowres level, drawn after it, skips those, so lowres fills in exactly where
+			// LOD has no data. Coarser lowres levels are drawn before LOD and simply drawn over. One far plane for
+			// lowres, LOD, hires and markers keeps their depth comparable; the logarithmic depth buffer has the
+			// precision for it.
 			const useLod = this.map.lodManager && this.camera.ortho === 0 && !this.lodDisabled;
-			const coverage = useLod ? this.map.lodManager.coverage : null;
-			const lodCoverage = this.data.uniforms.lodCoverage.value;
-			lodCoverage.enabled = !!coverage;
-			if (coverage) {
-				lodCoverage.map = coverage.map;
-				lodCoverage.size.copy(coverage.size);
-				lodCoverage.origin.set(coverage.origin.x - sX, coverage.origin.y - sZ);
-			}
 			if (useLod) {
 				this.camera.far = 1000000;
 				this.camera.updateProjectionMatrix();
 			}
+			let lodDrawn = false;
+			const drawLod = () => {
+				perf?.begin("lodUpdate");
+				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight);
+				perf?.begin("lodDraw");
+				this.renderer.render(this.map.lodManager.scene, this.camera);
+				perf?.begin("lowres");
+				lodDrawn = true;
+			};
 
 			perf?.begin("lowres");
 
@@ -409,21 +406,15 @@ export class MapViewer {
 						this.camera.far = cameraFar; // reset far clipping for the highest lowres lod to make depth-tests possible
 						this.camera.updateProjectionMatrix();
 					}
+					if (i === 0 && useLod) drawLod();
 
 					this.renderer.render(this.map.lowresTileManager[i].sceneParent, this.camera);
 
 					if (i !== 0) this.renderer.clearDepth(); // clear depth-buffer for all lowres except the highest
 				}
 			}
+			if (useLod && !lodDrawn) drawLod();
 			perf?.end();
-
-			if (useLod) {
-				perf?.begin("lodUpdate");
-				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight);
-				perf?.begin("lodDraw");
-				this.renderer.render(this.map.lodManager.scene, this.camera);
-				perf?.end();
-			}
 
 			if (!useLod) this.camera.far = cameraFar; // reset far clipping
 
