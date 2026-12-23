@@ -40,6 +40,11 @@ tasks.processResources {
             "gitHash" to gitHash() + if (gitClean()) "" else " (dirty)",
         )
     }
+
+    // the license asks for its notice in every copy, so also in the jars
+    from(rootDir.resolve("LICENSE")) {
+        into("de/bluecolored/bluemap")
+    }
 }
 
 tasks.getByName("sourcesJar") {
