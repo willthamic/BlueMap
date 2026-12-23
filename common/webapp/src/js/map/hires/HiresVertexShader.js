@@ -34,8 +34,12 @@ const vec2 lightDirection = normalize(vec2(1.0, 0.5));
 uniform float distance;
 
 attribute float ao;
+#ifdef PRBM_V2
+attribute float light; // sunlight * 16 + blocklight
+#else
 attribute float sunlight;
 attribute float blocklight;
+#endif
 
 varying vec3 vPosition;
 varying vec3 vWorldPosition;
@@ -51,11 +55,17 @@ void main() {
     vec4 worldPos = modelMatrix * vec4(vPosition, 1);
     vWorldPosition = worldPos.xyz;
     vNormal = normal;
-    vUv = uv;
     vColor = color;
     vAo = ao;
+#ifdef PRBM_V2
+    vUv = uv / 32768.0; // stored in steps of 1/32768
+    vSunlight = floor(light / 16.0);
+    vBlocklight = light - vSunlight * 16.0;
+#else
+    vUv = uv;
     vSunlight = sunlight;
     vBlocklight = blocklight;
+#endif
 
     // apply directional lighting
     if (vNormal.y != 0.0 || abs(abs(vNormal.x) - abs(vNormal.z)) != 0.0) {

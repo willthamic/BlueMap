@@ -49,14 +49,19 @@ public class HiresModelManager {
     private final GridStorage storage;
     private final ThreadLocal<Collection<RenderPass>> renderPasses;
     private final List<Consumer<Vector2i>> tileUpdateListeners = new CopyOnWriteArrayList<>();
+    private final boolean quadTiles;
 
     @Getter
     private final Grid tileGrid;
 
-    public HiresModelManager(World world, GridStorage storage, ResourcePack resourcePack, TextureGallery textureGallery, RenderSettings renderSettings, Grid tileGrid) {
+    /**
+     * @param quadTiles save tiles in PRBM format version 2, see {@link PRBMWriter#PRBMWriter(OutputStream, boolean)}
+     */
+    public HiresModelManager(World world, GridStorage storage, ResourcePack resourcePack, TextureGallery textureGallery, RenderSettings renderSettings, Grid tileGrid, boolean quadTiles) {
         this.world = world;
         this.storage = storage;
         this.tileGrid = tileGrid;
+        this.quadTiles = quadTiles;
 
         Collection<RenderPassType> renderPassTypes = List.copyOf(RenderPassType.REGISTRY.values());
         this.renderPasses = ThreadLocal.withInitial(() -> renderPassTypes.stream()
@@ -129,7 +134,7 @@ public class HiresModelManager {
     private void save(final ArrayTileModel model, Vector2i tile) {
         try {
             storage.write(tile.getX(), tile.getY(), (OutputStream out) -> {
-                try (PRBMWriter modelWriter = new PRBMWriter(out)) {
+                try (PRBMWriter modelWriter = new PRBMWriter(out, quadTiles)) {
                     modelWriter.write(model);
                 }
             });

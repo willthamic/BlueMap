@@ -191,11 +191,15 @@ export class PopupMarker extends Marker {
         }
 
         if (this.appState.debug) {
-            let faceIndex = int.faceIndex;
+            let vertex = int.face.a; // the first vertex of the hit triangle, also on indexed geometry
             let attributes = int.object.geometry.attributes;
-            if (attributes.sunlight && attributes.blocklight) {
-                let sunlight = attributes.sunlight.array[faceIndex * 3];
-                let blocklight = attributes.blocklight.array[faceIndex * 3];
+            let sunlight = attributes.sunlight?.array[vertex];
+            let blocklight = attributes.blocklight?.array[vertex];
+            if (attributes.light) { // PRBM version 2: sunlight * 16 + blocklight
+                sunlight = attributes.light.array[vertex] >> 4;
+                blocklight = attributes.light.array[vertex] & 15;
+            }
+            if (sunlight !== undefined && blocklight !== undefined) {
 
                 this.element.innerHTML += `
                     <hr>

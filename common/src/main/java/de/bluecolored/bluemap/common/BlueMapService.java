@@ -96,7 +96,12 @@ public class BlueMapService implements Closeable {
             WebFilesManager webFilesManager = getWebFilesManager();
 
             // update web-app files
+            // (an older webapp can not read hires-format-v2 tiles and stops loading hires tiles when it gets some)
+            boolean needsBundledWebapp = config.getMapConfigs().values().stream().anyMatch(MapConfig::isHiresFormatV2);
             if (force || webFilesManager.filesNeedUpdate()) {
+                webFilesManager.updateFiles();
+            } else if (needsBundledWebapp && webFilesManager.filesOutdated() && !webFilesManager.filesEdited()) {
+                Logger.global.logInfo("Updating the webapp files, because hires-format-v2 needs the webapp of this BlueMap version.");
                 webFilesManager.updateFiles();
             }
 
@@ -225,6 +230,22 @@ public class BlueMapService implements Closeable {
         Storage storage = getOrLoadStorage(mapConfig.getStorage());
 
         try {
+
+            // an older webapp stops loading hires tiles when it gets version 2 tiles,
+            // and BlueMap does not update a disabled webapp, or one with an edited index.html
+            if (mapConfig.isHiresFormatV2() && webFilesManager.filesOutdated()) {
+                if (!config.getWebappConfig().isEnabled()) {
+                    Logger.global.logWarning("Map '" + id + "': Ignoring hires-format-v2 for now, because the webapp is disabled " +
+                            "and the webapp files in the webroot are not the ones of this BlueMap version.\n" +
+                            "Enable the webapp for one start, or run the BlueMap CLI once with the option -g (and without -r).");
+                    mapConfig.setHiresFormatV2(false);
+                } else if (webFilesManager.filesEdited()) {
+                    Logger.global.logWarning("Map '" + id + "': Ignoring hires-format-v2 for now, because the index.html " +
+                            "in the webroot was edited, so BlueMap does not replace the webapp files of an older BlueMap version.\n" +
+                            "Delete the index.html to get the webapp of this BlueMap version on the next start, then re-apply your edits.");
+                    mapConfig.setHiresFormatV2(false);
+                }
+            }
 
             Logger.global.logInfo("Loading map '" + id + "'...");
             BmMap map = new BmMap(

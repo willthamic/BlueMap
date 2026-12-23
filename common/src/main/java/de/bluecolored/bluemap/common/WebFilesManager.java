@@ -41,6 +41,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.*;
+import java.util.zip.CRC32;
 
 public class WebFilesManager {
 
@@ -107,13 +108,65 @@ public class WebFilesManager {
         return !Files.exists(webRoot.resolve("index.html"));
     }
 
+    /**
+     * Checks if the webapp in the webroot is not the one bundled with this BlueMap version.
+     * Uses the checksum that {@link #updateFiles()} writes, so edited webapp files don't count as outdated.
+     */
+    public boolean filesOutdated() throws IOException {
+        return !readWebappChecksums()[0].equals(getBundledWebappChecksum());
+    }
+
+    /**
+     * Checks if the index.html in the webroot was changed (e.g. by an admin) after {@link #updateFiles()} wrote it.
+     * Unknown (no checksum of it stored) counts as not changed.
+     */
+    public boolean filesEdited() throws IOException {
+        // shortcut: only index.html is checked, edits to other webapp files (e.g. lang-files) are still overwritten; checksum every file if that matters
+        Path index = webRoot.resolve("index.html");
+        String[] checksums = readWebappChecksums();
+        return checksums.length > 1 && Files.exists(index) && !checksums[1].equals(checksum(Files.readAllBytes(index)));
+    }
+
     public void updateFiles() throws IOException {
-        URL zippedWebapp = getClass().getResource("/de/bluecolored/bluemap/webapp.zip");
-        if (zippedWebapp == null) throw new IOException("Failed to open bundled webapp.");
+        URL zippedWebapp = getBundledWebapp();
 
         // extract zip to webroot
         Files.createDirectories(webRoot);
+        // A failed extraction must not make a replaced index.html look like an admin edit on retry.
+        Files.deleteIfExists(getWebappChecksumFile());
         FileHelper.extractZipFile(zippedWebapp, webRoot, StandardCopyOption.REPLACE_EXISTING);
+        Files.writeString(getWebappChecksumFile(),
+                getBundledWebappChecksum() + " " + checksum(Files.readAllBytes(webRoot.resolve("index.html"))));
+    }
+
+    private Path getWebappChecksumFile() {
+        return webRoot.resolve(".webapp-checksum");
+    }
+
+    private URL getBundledWebapp() throws IOException {
+        URL zippedWebapp = getClass().getResource("/de/bluecolored/bluemap/webapp.zip");
+        if (zippedWebapp == null) throw new IOException("Failed to open bundled webapp.");
+        return zippedWebapp;
+    }
+
+    /**
+     * The checksums of the bundled webapp and of the extracted index.html, as written by {@link #updateFiles()}.
+     */
+    private String[] readWebappChecksums() throws IOException {
+        Path checksumFile = getWebappChecksumFile();
+        return Files.exists(checksumFile) ? Files.readString(checksumFile).split(" ") : new String[] {""};
+    }
+
+    private String getBundledWebappChecksum() throws IOException {
+        try (InputStream in = getBundledWebapp().openStream()) {
+            return checksum(in.readAllBytes());
+        }
+    }
+
+    private static String checksum(byte[] data) {
+        CRC32 crc = new CRC32();
+        crc.update(data);
+        return Long.toHexString(crc.getValue());
     }
 
     @SuppressWarnings({"FieldMayBeFinal", "FieldCanBeLocal", "unused", "MismatchedQueryAndUpdateOfCollection"})
