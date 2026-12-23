@@ -71,6 +71,14 @@ export class MapViewer {
 						translate: new Vector2(),
 						pos: new Vector2(),
 					}
+				},
+				lodCoverage: {
+					value: {
+						map: null,
+						enabled: false,
+						origin: new Vector2(),
+						size: new Vector2(1, 1),
+					}
 				}
 			},
 			superSampling: 1,
@@ -343,6 +351,7 @@ export class MapViewer {
 		this.renderer.render(this.skyboxScene, this.skyboxCamera);
 		this.renderer.clearDepth();
 
+		let restoreFar;
 		if (this.map && this.map.isLoaded) {
 
 			this.map.animations.forEach(animation => animation.step(delta))
@@ -369,30 +378,34 @@ export class MapViewer {
 			}
 			this.camera.updateProjectionMatrix();
 
-			// 3D LOD replaces lowres in the perspective and free-flight views. One far plane for LOD, hires and
-			// markers keeps their depth comparable; the logarithmic depth buffer has the precision for it.
+			// 3D LOD replaces lowres in the perspective and free-flight views, and lowres only fills in where there is
+			// no LOD data. One far plane for lowres, LOD, hires and markers keeps their depth comparable; the
+			// logarithmic depth buffer has the precision for it.
 			const useLod = this.map.lodManager && this.camera.ortho === 0 && !this.lodDisabled;
+			const coverage = useLod ? this.map.lodManager.coverage : null;
+			const lodCoverage = this.data.uniforms.lodCoverage.value;
+			lodCoverage.enabled = !!coverage;
+			if (coverage) {
+				lodCoverage.map = coverage.map;
+				lodCoverage.size.copy(coverage.size);
+				lodCoverage.origin.set(coverage.origin.x - sX, coverage.origin.y - sZ);
+			}
 			if (useLod) {
 				this.camera.far = 1000000;
 				this.camera.updateProjectionMatrix();
-				perf?.begin("lodUpdate");
-				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight);
-				perf?.begin("lodDraw");
-				this.renderer.render(this.map.lodManager.scene, this.camera);
-				perf?.end();
 			}
 
 			perf?.begin("lowres");
 
 			// render lowres
 			const highestLod = this.map.lowresTileManager.length - 1;
-			for (let i = this.map.lowresTileManager.length - 1; !useLod && i >= 0; i--) {
+			for (let i = this.map.lowresTileManager.length - 1; i >= 0; i--) {
 				if (i === highestLod || this.controlsManager.distance < 1000 * Math.pow(this.map.data.lowres.lodFactor, i + 1)) {
 					let scenePos = this.map.lowresTileManager[i].scene.position;
 					scenePos.x = -sX;
 					scenePos.z = -sZ;
 
-					if (i === 0) {
+					if (i === 0 && !useLod) {
 						this.camera.far = cameraFar; // reset far clipping for the highest lowres lod to make depth-tests possible
 						this.camera.updateProjectionMatrix();
 					}
@@ -402,9 +415,17 @@ export class MapViewer {
 					if (i !== 0) this.renderer.clearDepth(); // clear depth-buffer for all lowres except the highest
 				}
 			}
+			perf?.end();
+
+			if (useLod) {
+				perf?.begin("lodUpdate");
+				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight);
+				perf?.begin("lodDraw");
+				this.renderer.render(this.map.lodManager.scene, this.camera);
+				perf?.end();
+			}
 
 			if (!useLod) this.camera.far = cameraFar; // reset far clipping
-			perf?.end();
 
 			// render hires
 			perf?.begin("hires");
@@ -423,7 +444,9 @@ export class MapViewer {
 			if (useLod) this.renderer.render(this.map.lodManager.waterScene, this.camera);
 			perf?.end();
 
-			this.camera.far = cameraFar;
+			// with LOD the markers below still need the shared far plane, or their log depth doesn't line up with the terrain
+			if (useLod) restoreFar = cameraFar;
+			else this.camera.far = cameraFar;
 
 			// shift back
 			this.camera.position.x += sX;
@@ -436,6 +459,8 @@ export class MapViewer {
 		this.renderer.render(this.markers, this.camera);
 		this.css2dRenderer.render(this.markers, this.camera);
 		perf?.end();
+
+		if (restoreFar !== undefined) this.camera.far = restoreFar;
 
 		perf?.frameEnd(this.renderer);
 	}
