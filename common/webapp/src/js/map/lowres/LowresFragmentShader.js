@@ -42,10 +42,18 @@ struct TileMap {
 	vec2 pos; 
 };
 
+struct LodCoverage {
+	sampler2D map;
+	bool enabled;
+	vec2 origin;
+	vec2 size;
+};
+
 uniform float distance;
 uniform float sunlightStrength;
 uniform float ambientLight;
 uniform TileMap hiresTileMap;
+uniform LodCoverage lodCoverage;
 uniform sampler2D textureImage;
 uniform vec2 tileSize;
 uniform vec2 textureSize;
@@ -86,6 +94,12 @@ vec3 adjustColor(vec3 color) {
 void main() {
 	//discard if hires tile is loaded at that position
 	if (distance < 1000.0 && texture(hiresTileMap.map, ((vWorldPosition.xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos) / hiresTileMap.size + 0.5).r > 0.75) discard;
+
+	// with 3D LOD on, lowres only fills the areas that have no LOD data
+	if (lodCoverage.enabled) {
+		vec2 coverageUv = (vWorldPosition.xz - lodCoverage.origin) / lodCoverage.size;
+		if (all(greaterThanEqual(coverageUv, vec2(0.0))) && all(lessThan(coverageUv, vec2(1.0))) && texture(lodCoverage.map, coverageUv).r > 0.5) discard;
+	}
 	
 	vec4 color = texture(textureImage, posToColorUV(vPosition.xz));
 	if (distance < 800.0 && color.a == 0.0) discard;
