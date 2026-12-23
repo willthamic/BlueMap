@@ -49,15 +49,35 @@ import java.util.Map;
  * and has the light baked in. Here: the up-face texture color of the block's model, weighted by how much of the
  * block the face covers, biome-tinted where the model is tinted. Cross plants, crops and other models without an
  * up face are transparent. Each block also gets a side color from the same element's side faces (dirt for grass
- * blocks), read with {@link #sideColor()} after {@link #color}.
+ * blocks), read with {@link #sideColor()} after {@link #color}. Plants (cross models: grass, flowers) have no run of
+ * their own; {@link #plantColor()} gives their color to blend into the top of the block they stand on.
+ * Colors are tuned to how hires looks from a distance, not only the texture average: see {@link #INSET_TOP} and
+ * {@link #CUTOUT_HOLES}.
  * Not thread safe: one instance per render pass (render passes are per thread).
  */
 public class LodBlockColors {
 
     private static final float MIN_ALPHA = 64f / 255f;
 
-    private record Base(float r, float g, float b, float a, boolean tinted, float sr, float sg, float sb, boolean sideTinted) {}
-    private static final Base NONE = new Base(0, 0, 0, 0, false, 0, 0, 0, false);
+    /**
+     * Brightness of a top face sunk 1/16 into its block (dirt path, farmland). Hires shades it from the full blocks
+     * around it, which makes a path about 20% darker than its texture where both were compared.
+     */
+    static final float INSET_TOP = 0.8f;
+
+    /**
+     * Brightness of what shows through the holes of a cutout texture (leaves): faces further in, which hires draws
+     * shaded and occluded. Mixed in by the share of transparent pixels; leaves were 10-15% darker in hires.
+     */
+    static final float CUTOUT_HOLES = 0.5f;
+
+    /**
+     * How much of the block below a plant covers, seen from above
+     */
+    static final float PLANT_COVER = 0.3f;
+
+    private record Base(float r, float g, float b, float a, boolean tinted, float sr, float sg, float sb, boolean sideTinted, boolean plant) {}
+    private static final Base NONE = new Base(0, 0, 0, 0, false, 0, 0, 0, false, false);
 
     private final ResourcePack resourcePack;
     private final BlockColorCalculator colorCalculator;
@@ -65,7 +85,7 @@ public class LodBlockColors {
     private final List<Variant> variants = new ArrayList<>();
     private final Color tint = new Color();
     private BlockState tintState;
-    private int sideColor;
+    private int sideColor, plantColor;
 
     /**
      * Biome tints are looked up once per block state per column (deep water would otherwise blend biomes per block).
@@ -87,17 +107,51 @@ public class LodBlockColors {
     }
 
     /**
+     * @return the color of the plant last passed to {@link #color} (which returned 0 for it), with its alpha as the
+     * share of the block below it covers, or 0 if it wasn't a plant
+     */
+    public int plantColor() {
+        return plantColor;
+    }
+
+    /**
+     * Mixes a plant's color from {@link #plantColor()} into a block's color
+     */
+    public static int blendPlant(int color, int plant) {
+        float w = ((plant >>> 24) & 255) / 255f;
+        int out = color & 0xFF000000;
+        for (int shift = 0; shift < 24; shift += 8) {
+            float c = (color >>> shift) & 255, p = (plant >>> shift) & 255;
+            out |= Math.round(c + (p - c) * w) << shift;
+        }
+        return out;
+    }
+
+    /**
      * @return packed RGBA (r in the low byte), 0 if the block is not part of an LOD run
      */
     public int color(BlockNeighborhood block) {
         sideColor = 0;
+        plantColor = 0;
         BlockState state = block.getBlockState();
         if (state.isAir()) return 0;
 
         Base base = cache.computeIfAbsent(state, this::compute);
-        if (base.a <= 0 && (state.isWaterlogged() || block.getProperties().isAlwaysWaterlogged())) {
+        if ((base.a <= 0 || base.plant) && (state.isWaterlogged() || block.getProperties().isAlwaysWaterlogged())) {
             state = BlockState.WATER;
             base = cache.computeIfAbsent(state, this::compute);
+        }
+        if (base.plant) {
+            float r = base.r, g = base.g, b = base.b;
+            if (base.tinted) {
+                colorCalculator.getBlockColor(block, state, tint);
+                tintState = state;
+                r *= tint.r;
+                g *= tint.g;
+                b *= tint.b;
+            }
+            plantColor = pack(r, g, b, base.a);
+            return 0;
         }
         if (base.a <= 0) return 0;
 
@@ -133,12 +187,15 @@ public class LodBlockColors {
         float r = 0, g = 0, b = 0, a = 0;
         float sr = 0, sg = 0, sb = 0, sa = 0;
         boolean tinted = false, sideTinted = false, liquid = false;
+        // cross plants: average of their faces' textures, used only if no variant has an up face
+        float pr = 0, pg = 0, pb = 0, pa = 0;
+        boolean plantTinted = false;
         for (Variant variant : variants) {
             Model model = variant.getModel().getResource(resourcePack.getModels()::get);
             if (model == null) continue;
 
             Texture texture, sideTexture = null;
-            float coverage;
+            float coverage, topShade = 1;
             boolean faceSideTinted = false;
             TextureVariable still = model.getTextures().get("still");
             if (still != null) {
@@ -152,7 +209,7 @@ public class LodBlockColors {
                 Element[] elements = model.getElements();
                 if (elements == null) continue;
                 Face best = null, bestSide = null;
-                float bestArea = 0;
+                float bestArea = 0, bestTop = 16;
                 for (Element element : elements) {
                     if (element.getRotation().getAngle() != 0) continue;
                     Face up = element.getFaces().get(Direction.UP);
@@ -162,6 +219,7 @@ public class LodBlockColors {
                     if (area > bestArea) {
                         bestArea = area;
                         best = up;
+                        bestTop = to.getY();
                         // first untinted side face of that element; tinted ones are overlays (grass side fringe)
                         bestSide = null;
                         for (Direction d : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
@@ -171,9 +229,25 @@ public class LodBlockColors {
                         }
                     }
                 }
-                if (best == null) continue;
+                if (best == null) {
+                    for (Element element : elements) {
+                        if (element.getRotation().getAngle() == 0) continue;
+                        for (Face face : element.getFaces().values()) {
+                            Texture faceTexture = texture(model, face.getTexture());
+                            Color fc = faceTexture == null ? null : faceTexture.getColorStraight();
+                            if (fc == null || fc.a <= 0) continue;
+                            pr += fc.r * fc.a;
+                            pg += fc.g * fc.a;
+                            pb += fc.b * fc.a;
+                            pa += fc.a;
+                            if (face.getTintindex() >= 0) plantTinted = true;
+                        }
+                    }
+                    continue;
+                }
                 texture = texture(model, best.getTexture());
                 coverage = Math.min(1, bestArea);
+                if (bestTop >= 14 && bestTop < 16) topShade = INSET_TOP;
                 if (best.getTintindex() >= 0) tinted = true;
                 if (bestSide != null) {
                     sideTexture = texture(model, bestSide.getTexture());
@@ -189,10 +263,11 @@ public class LodBlockColors {
 
             Color c = texture.getColorStraight();
             if (c == null) continue;
+            if (!liquid && c.a > 0.5f && c.a < 1) topShade *= c.a + (1 - c.a) * CUTOUT_HOLES;
             float weight = c.a * coverage;
-            r += c.r * weight;
-            g += c.g * weight;
-            b += c.b * weight;
+            r += c.r * topShade * weight;
+            g += c.g * topShade * weight;
+            b += c.b * topShade * weight;
             a += weight;
 
             Color sc = sideTexture.getColorStraight();
@@ -204,7 +279,10 @@ public class LodBlockColors {
             sa += sideWeight;
         }
 
-        if (a < MIN_ALPHA) return NONE;
+        if (a < MIN_ALPHA) {
+            if (pa <= 0) return NONE;
+            return new Base(pr / pa, pg / pa, pb / pa, PLANT_COVER, plantTinted, 0, 0, 0, false, true);
+        }
         r /= a;
         g /= a;
         b /= a;
@@ -213,7 +291,7 @@ public class LodBlockColors {
         sb /= sa;
         // leaves and other cutout textures with mostly opaque pixels count as solid, like the spike's colors.py
         float alpha = liquid ? Math.min(a, 1) : (a > 0.5f ? 1 : a);
-        return new Base(r, g, b, alpha, tinted, sr, sg, sb, sideTinted);
+        return new Base(r, g, b, alpha, tinted, sr, sg, sb, sideTinted, false);
     }
 
     private Texture texture(Model model, TextureVariable variable) {

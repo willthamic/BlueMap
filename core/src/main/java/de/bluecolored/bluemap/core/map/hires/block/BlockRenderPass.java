@@ -64,6 +64,7 @@ public class BlockRenderPass implements RenderPass {
         BlockNeighborhood block = new BlockNeighborhood(new Block(world, 0, 0, 0), resourcePack, renderSettings, world.getDimensionType());
         boolean lod = tileMetaConsumer.wantsColumns();
         boolean fillCaves = world.getDimensionType().hasSkylight();
+        int plant = 0, plantY = 0;
 
         int x, y, z;
         for (x = modelMin.getX(); x <= modelMax.getX(); x++) {
@@ -75,6 +76,7 @@ public class BlockRenderPass implements RenderPass {
                 columnColor.set(0, 0, 0, 0, true);
                 lodColumn.reset();
                 lodColors.startColumn();
+                plant = 0;
 
                 if (renderSettings.isInsideRenderBoundaries(x, z)) {
                     Chunk chunk = world.getChunkAtBlock(x, z);
@@ -90,6 +92,10 @@ public class BlockRenderPass implements RenderPass {
                                 var light = block.getLightData();
                                 int packedLight = (light.getSkyLight() << 4) | light.getBlockLight();
                                 int color = lodColors.color(block);
+                                // a plant has no run, it tints the top of the block it stands on
+                                if (color != 0 && plant != 0 && plantY == y + 1) color = LodBlockColors.blendPlant(color, plant);
+                                plant = lodColors.plantColor();
+                                plantY = y;
                                 boolean sealed = color == 0 && fillCaves && light.getSkyLight() == 0;
                                 lodColumn.add(y, color, lodColors.sideColor(), packedLight, sealed);
                             } else {
