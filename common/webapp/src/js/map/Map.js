@@ -40,7 +40,6 @@ import {TileLoader} from "./TileLoader";
 import {LowresTileLoader} from "./LowresTileLoader";
 import {reactive} from "vue";
 import {TextureAnimation} from "@/js/map/TextureAnimation";
-import {LodManager} from "./lod/LodManager";
 
 export class Map {
 
@@ -106,8 +105,11 @@ export class Map {
 		this.hiresTileManager = null;
 		/** @type {TileManager[]} */
 		this.lowresTileManager = null;
-		/** @type {LodManager | null} */
+		/** @type {import("./lod/LodManager").LodManager | null} */
 		this.lodManager = null;
+		/** what {@link setLodEnabled} needs to build the LOD manager later, set by load() */
+		this.lodContext = null;
+		this.lodLoading = null;
 	}
 
 	/**
@@ -158,25 +160,64 @@ export class Map {
 									), this.onTileLoad("lowres"), this.onTileUnload("lowres"), this.events);
 								}
 
-				if (this.data.lod) {
-					const water = textures.findIndex(t => t.resourcePath === "minecraft:block/water_still");
-					const lodManager = new LodManager(
-						`${this.data.mapDataRoot}/lod`,
-						uniforms,
-						this.data.clientDecompression,
-						water >= 0 ? this.hiresMaterial[water] : null,
-						water >= 0 ? textures[water].color : null
-					);
-					lodManager.revalidatedUrls = revalidatedUrls;
-					return lodManager.load()
-						.then(() => this.lodManager = lodManager)
-						.catch(error => {
-							lodManager.dispose();
-							alert(this.events, `LOD data for map '${this.data.id}' failed to load, using lowres: ${error}`, "warning");
-						});
-				}
+				// 3D LOD is opt-in in the settings menu: nothing of it is fetched until setLodEnabled(true)
+				if (this.data.lod) this.lodContext = {uniforms, textures, revalidatedUrls};
             })
             .then(() => alert(this.events, `Map '${this.data.id}' is loaded.`, "fine"));
+	}
+
+	/**
+	 * @returns {boolean} true if the server rendered 3D LOD data for this map
+	 */
+	get hasLod() {
+		return !!this.data.lod;
+	}
+
+	/**
+	 * Turns the 3D LOD view on or off. Its code and data are only downloaded once it is turned on.
+	 * @param enabled {boolean}
+	 * @param onChange {function} called when LOD sections arrive, to redraw
+	 * @returns {Promise<void>}
+	 */
+	async setLodEnabled(enabled, onChange = () => {}) {
+		if (!enabled) {
+			this.lodLoading = null;
+			if (this.lodManager) this.lodManager.dispose();
+			this.lodManager = null;
+			return;
+		}
+		if (this.lodManager || this.lodLoading || !this.lodContext) return;
+
+		const context = this.lodContext;
+		const loading = this.lodLoading = (async () => {
+			const {LodManager} = await import("./lod/LodManager");
+			const {uniforms, textures, revalidatedUrls} = context;
+			const water = textures.findIndex(t => t.resourcePath === "minecraft:block/water_still");
+			const lodManager = new LodManager(
+				`${this.data.mapDataRoot}/lod`,
+				uniforms,
+				this.data.clientDecompression,
+				water >= 0 ? this.hiresMaterial[water] : null,
+				water >= 0 ? textures[water].color : null,
+				onChange
+			);
+			lodManager.revalidatedUrls = revalidatedUrls;
+			try {
+				await lodManager.load();
+			} catch (error) {
+				lodManager.dispose();
+				alert(this.events, `LOD data for map '${this.data.id}' failed to load, using lowres: ${error}`, "warning");
+				return;
+			}
+			// turned off or map unloaded meanwhile
+			if (this.lodLoading !== loading) {
+				lodManager.dispose();
+				return;
+			}
+			this.lodManager = lodManager;
+			this.lodLoading = null;
+		})();
+		await loading;
 	}
 
 	/**
@@ -432,6 +473,8 @@ export class Map {
 	unload() {
 		if (this.lodManager) this.lodManager.dispose();
 		this.lodManager = null;
+		this.lodContext = null;
+		this.lodLoading = null;
 
 		if (this.hiresTileManager) this.hiresTileManager.unload();
 		this.hiresTileManager = null;

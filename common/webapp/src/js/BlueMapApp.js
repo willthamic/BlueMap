@@ -723,6 +723,7 @@ export class BlueMapApp {
         await setLanguage(this.loadUserSetting("lang", i18n.locale.value));
         this.setChunkBorders(this.loadUserSetting("chunkBorders", this.mapViewer.data.uniforms.chunkBorders.value))
         this.setDebug(this.loadUserSetting("debug", this.appState.debug));
+        this.mapViewer.setLodEnabled(this.loadUserSetting("lod", false));
 
         alert(this.events, "Settings loaded!", "info");
     }
@@ -744,6 +745,7 @@ export class BlueMapApp {
         this.saveUserSetting("lang", i18n.locale.value);
         this.saveUserSetting("chunkBorders", this.mapViewer.data.uniforms.chunkBorders.value);
         this.saveUserSetting("debug", this.appState.debug);
+        this.saveUserSetting("lod", this.mapViewer.data.lodEnabled);
 
         alert(this.events, "Settings saved!", "info");
     }

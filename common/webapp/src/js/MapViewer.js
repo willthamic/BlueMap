@@ -74,6 +74,7 @@ export class MapViewer {
 				}
 			},
 			superSampling: 1,
+			lodEnabled: false,
 			loadedCenter: new Vector2(0, 0),
 			loadedHiresViewDistance: 200,
 			loadedLowresViewDistance: 2000,
@@ -458,7 +459,7 @@ export class MapViewer {
 					this.data.uniforms.hiresTileMap.value.map = map.hiresTileManager.tileMap.texture;
 					this.data.uniforms.hiresTileMap.value.scale.set(map.data.hires.tileSize.x, map.data.hires.tileSize.z);
 					this.data.uniforms.hiresTileMap.value.translate.set(map.data.hires.translate.x, map.data.hires.translate.z);
-					if (map.lodManager) map.lodManager.onChange = this.redraw;
+					if (this.data.lodEnabled) map.setLodEnabled(true, this.redraw).then(this.redraw);
 
 					setTimeout(this.updateLoadedMapArea);
 
@@ -500,6 +501,18 @@ export class MapViewer {
 		} else {
 			this.map.loadMapArea(this.data.loadedCenter.x, this.data.loadedCenter.y, 0, this.data.loadedLowresViewDistance);
 		}
+	}
+
+	/**
+	 * Turns the opt-in 3D LOD view on or off for this and later maps.
+	 * @param enabled {boolean}
+	 */
+	setLodEnabled(enabled) {
+		this.data.lodEnabled = enabled;
+		if (this.map && this.map.isMap && this.map.isLoaded) {
+			this.map.setLodEnabled(enabled, this.redraw).then(this.redraw);
+		}
+		this.redraw();
 	}
 
 	clearTileCache() {
