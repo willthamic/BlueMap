@@ -132,18 +132,21 @@ var CSS2DRenderer = function (events = null) {
             var element = object.element;
             var style = 'translate(' + ( vector.x * _widthHalf + _widthHalf - object.anchor.x) + 'px,' + ( - vector.y * _heightHalf + _heightHalf - object.anchor.y ) + 'px)';
 
-            element.style.WebkitTransform = style;
-            element.style.MozTransform = style;
-            element.style.oTransform = style;
-            element.style.transform = style;
+            var display = ( parentVisible && object.visible && vector.z >= - 1 && vector.z <= 1 && element.style.opacity !== "0" ) ? '' : 'none';
 
-            element.style.display = ( parentVisible && object.visible && vector.z >= - 1 && vector.z <= 1 && element.style.opacity !== "0" ) ? '' : 'none';
+            var objectData = cache.objects.get( object );
+            if ( objectData === undefined ) {
 
-            var objectData = {
-                distanceToCameraSquared: getDistanceToSquared( camera, object )
-            };
+                objectData = {};
+                cache.objects.set( object, objectData );
 
-            cache.objects.set( object, objectData );
+            }
+
+            // only touch the styles that changed, most markers stand still while the camera does
+            if ( objectData.transform !== style ) element.style.transform = objectData.transform = style;
+            if ( objectData.display !== display ) element.style.display = objectData.display = display;
+
+            objectData.distanceToCameraSquared = getDistanceToSquared( camera, object );
 
             if ( element.parentNode !== domElement ) {
 
@@ -209,7 +212,9 @@ var CSS2DRenderer = function (events = null) {
         for ( var i = 0, l = sorted.length; i < l; i ++ ) {
 
             let o = sorted[ i ];
-            o.element.style.zIndex = o.disableDepthTest ? zMax + 1 : zMax - i;
+            let zIndex = o.disableDepthTest ? zMax + 1 : zMax - i;
+            let objectData = cache.objects.get( o );
+            if ( objectData.zIndex !== zIndex ) o.element.style.zIndex = objectData.zIndex = zIndex;
 
         }
 

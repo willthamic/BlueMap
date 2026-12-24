@@ -36,7 +36,7 @@ import {LOWRES_FRAGMENT_SHADER} from "./map/lowres/LowresFragmentShader";
 import {CombinedCamera} from "./util/CombinedCamera";
 import {CSS2DRenderer} from "./util/CSS2DRenderer";
 import {MarkerSet} from "./markers/MarkerSet";
-import {reactive} from "vue";
+import {reactive, toRaw} from "vue";
 import WebGL from "three/addons/capabilities/WebGL";
 
 export class MapViewer {
@@ -80,6 +80,10 @@ export class MapViewer {
 			loadedLowresViewDistance: 2000,
 		});
 
+		// The same uniforms without vue's proxies. three.js reads them for every draw call, which is a lot slower through
+		// a proxy. Changes made through this.data.uniforms still arrive here.
+		this.rawUniforms = toRaw(this.data.uniforms);
+
 		/** @import { RevalidatingFileLoader } from "./util/RevalidatingFileLoader" */
 		/**
 		 * Used by {@link RevalidatingFileLoader}.
@@ -95,7 +99,6 @@ export class MapViewer {
 		this.renderer = new WebGLRenderer({
 			antialias: true,
 			sortObjects: true,
-			preserveDrawingBuffer: true,
 			logarithmicDepthBuffer: true,
 			// for 3D LOD, see render()
 			stencil: true,
@@ -106,7 +109,7 @@ export class MapViewer {
 		// CSS2D renderer
 		this.css2dRenderer = new CSS2DRenderer(this.events);
 
-		this.skyboxScene = new SkyboxScene(this.data.uniforms);
+		this.skyboxScene = new SkyboxScene(this.rawUniforms);
 
 		this.camera = new CombinedCamera(75, 1, 0.1, 10000, 0);
 		this.skyboxCamera = new PerspectiveCamera(75, 1, 0.1, 10000);
@@ -470,7 +473,7 @@ export class MapViewer {
 		this.map = map;
 
 		if (this.map && this.map.isMap) {
-			return map.load(HIRES_VERTEX_SHADER, HIRES_FRAGMENT_SHADER, LOWRES_VERTEX_SHADER, LOWRES_FRAGMENT_SHADER, this.data.uniforms, this.revalidatedUrls)
+			return map.load(HIRES_VERTEX_SHADER, HIRES_FRAGMENT_SHADER, LOWRES_VERTEX_SHADER, LOWRES_FRAGMENT_SHADER, this.rawUniforms, this.revalidatedUrls)
 				.then(() => {
 					for (let texture of this.map.loadedTextures){
 						this.renderer.initTexture(texture);

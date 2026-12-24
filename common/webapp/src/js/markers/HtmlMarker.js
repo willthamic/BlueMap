@@ -54,10 +54,8 @@ export class HtmlMarker extends Marker {
     }
 
     onBeforeRender(renderer, scene, camera) {
-        if (this.fadeDistanceMax === Number.MAX_VALUE && this.fadeDistanceMin <= 0){
-            this.element.parentNode.style.opacity = undefined;
-        } else {
-            this.element.parentNode.style.opacity = Marker.calculateDistanceOpacity(this.position, camera, this.fadeDistanceMin, this.fadeDistanceMax).toString();
+        if (this.fadeDistanceMax !== Number.MAX_VALUE || this.fadeDistanceMin > 0){
+            this.elementObject.element.style.opacity = Marker.calculateDistanceOpacity(this.position, camera, this.fadeDistanceMin, this.fadeDistanceMax).toString();
         }
     }
 

@@ -23,7 +23,7 @@
  * THE SOFTWARE.
  */
 import {pathFromCoords} from "../util/Utils";
-import {BufferGeometryLoader, Mesh, Material, Sphere, Vector3} from "three";
+import {BufferAttribute, BufferGeometryLoader, Mesh, Material, Sphere, Vector3} from "three";
 import {decodePrwm, PRBMLoader} from "./hires/PRBMLoader";
 import {RevalidatingFileLoader} from "../util/RevalidatingFileLoader";
 
@@ -85,6 +85,40 @@ function onDecoded(event) {
     decoderJobs.delete(id);
     if (error !== undefined) job?.reject(new Error(error));
     else job?.resolve(data);
+}
+
+/**
+ * Reads the array directly, this runs on the main thread for every vertex of a loading tile.
+ * @param position {BufferAttribute}
+ * @param scale {Vector3} blocks per step of each axis
+ * @returns {Sphere} in steps, with the radius divided by the largest scale
+ */
+function boundingSphere(position, scale) {
+    let {array, itemSize} = position;
+    let minX = Infinity, minY = Infinity, minZ = Infinity,
+        maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < array.length; i += itemSize) {
+        let x = array[i], y = array[i + 1], z = array[i + 2];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+    }
+    // an empty tile
+    if (array.length === 0) return new Sphere();
+
+    let center = new Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2), radius = 0;
+    for (let i = 0; i < array.length; i += itemSize) {
+        let x = (array[i] - center.x) * scale.x,
+            y = (array[i + 1] - center.y) * scale.y,
+            z = (array[i + 2] - center.z) * scale.z,
+            distance = x * x + y * y + z * z;
+        if (distance > radius) radius = distance;
+    }
+
+    return new Sphere(center, Math.sqrt(radius) / Math.max(scale.x, scale.y, scale.z));
 }
 
 export class TileLoader {
@@ -165,15 +199,10 @@ export class TileLoader {
                         object.scale.set(scale.x * grid.step[0], grid.step[1], scale.z * grid.step[2]);
                         if (geometry.userData.positionGrid) {
                             // three.js scales the bounding sphere by the largest step (y's), up to 2x too big for culling: measure it in blocks
-                            geometry.computeBoundingBox();
-                            let center = geometry.boundingBox.getCenter(new Vector3()), position = geometry.attributes.position, radius = 0;
-                            for (let i = 0; i < position.count; i++) {
-                                let x = (position.getX(i) - center.x) * object.scale.x,
-                                    y = (position.getY(i) - center.y) * object.scale.y,
-                                    z = (position.getZ(i) - center.z) * object.scale.z;
-                                radius = Math.max(radius, x * x + y * y + z * z);
-                            }
-                            geometry.boundingSphere = new Sphere(center, Math.sqrt(radius) / Math.max(object.scale.x, object.scale.y, object.scale.z));
+                            geometry.boundingSphere = boundingSphere(geometry.attributes.position, object.scale);
+                        } else {
+                            // three.js would measure the same on the first draw, only slower
+                            geometry.boundingSphere = boundingSphere(geometry.attributes.position, new Vector3(1, 1, 1));
                         }
 
                         object.userData.tileUrl = tileUrl;
