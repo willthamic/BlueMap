@@ -59,6 +59,12 @@ const MOVING_REFINE_FACTOR = 1.6;
 const MOVING_COARSEN_FACTOR = 0.7;
 // sections this far (relative to their distance) outside of the view are already loaded and picked like visible ones
 const VIEW_MARGIN = 0.2;
+// Seen from far above, the terrain's height barely shows and a LOD cell (one color for 2^L blocks) is coarser than a
+// lowres pixel, so lowres looks better there. Sections below this size of a block in pixels, seen at least this
+// steeply, are left to lowres. The two limits give some hysteresis, so a section doesn't flip back and forth.
+const LOWRES_BLOCK_PX = 0.45;
+const LOD_BLOCK_PX = 0.55;
+const LOWRES_STEEPNESS = 0.8;
 
 // All sections share their index (quads as the triangles 0,1,2 and 0,2,3), so only vertices go to the GPU for each.
 const quadIndices = {short: null, long: null};
@@ -371,7 +377,12 @@ export class LodManager {
 			return 2;
 		}
 
-		const error = (1 << node.L) * this.pxPerUnit / dist;
+		const blockPx = this.pxPerUnit / dist;
+		node.lowres = (c.y - py) / dist > LOWRES_STEEPNESS && blockPx < (node.lowres ? LOD_BLOCK_PX : LOWRES_BLOCK_PX);
+		// counted as covered, so no coarser section stands in. Lowres draws wherever LOD leaves the stencil unset.
+		if (node.lowres) return 2;
+
+		const error = (1 << node.L) * blockPx;
 		node.refined = node.L > 0 && error > (node.refined ? this.coarsenError : this.refineError);
 
 		// also requested and kept while finer sections are drawn, to stand in for the ones that aren't loaded yet
