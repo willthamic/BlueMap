@@ -192,6 +192,11 @@ public class LodBlockColors {
         boolean tinted = false, sideTinted = false, liquid = false;
         // cross plants: average of their faces' textures, used only if no variant has an up face
         float pr = 0, pg = 0, pb = 0, pa = 0;
+        // sides from parts of a multipart block that have no top (the cap faces of a huge mushroom block below the
+        // top layer, whose own top is the pore texture); they replace the sides of the part with the top. Faces with
+        // an "inside" texture are left out: on a mushroom cap those face the next cap block and can't be seen.
+        float xr = 0, xg = 0, xb = 0, xa = 0;
+        boolean xTinted = false;
         boolean plantTinted = false;
         for (Variant variant : variants) {
             Model model = variant.getModel().getResource(resourcePack.getModels()::get);
@@ -238,6 +243,23 @@ public class LodBlockColors {
                     }
                 }
                 if (best == null) {
+                    for (Element element : elements) {
+                        if (element.getRotation().getAngle() != 0) continue;
+                        for (var entry : element.getFaces().entrySet()) {
+                            if (Math.abs(rotated(variant, entry.getKey().toVector()).y) > 0.5f) continue;
+                            ResourcePath<Texture> path = entry.getValue().getTexture()
+                                    .getTexturePath(key -> model.getTextures().get(key));
+                            if (path == null || path.getValue().contains("inside")) continue;
+                            Texture faceTexture = path.getResource(resourcePack.getTextures()::get);
+                            Color fc = faceTexture == null ? null : faceTexture.getColorStraight();
+                            if (fc == null || fc.a <= 0) continue;
+                            xr += fc.r * fc.a;
+                            xg += fc.g * fc.a;
+                            xb += fc.b * fc.a;
+                            xa += fc.a;
+                            if (entry.getValue().getTintindex() >= 0) xTinted = true;
+                        }
+                    }
                     for (Element element : elements) {
                         if (element.getRotation().getAngle() == 0) continue;
                         for (Face face : element.getFaces().values()) {
@@ -298,6 +320,12 @@ public class LodBlockColors {
         sr /= sa;
         sg /= sa;
         sb /= sa;
+        if (xa > 0) {
+            sr = xr / xa;
+            sg = xg / xa;
+            sb = xb / xa;
+            sideTinted = xTinted;
+        }
         // leaves and other cutout textures with mostly opaque pixels count as solid, like the spike's colors.py
         float alpha = liquid ? Math.min(a, 1) : (a > 0.5f ? 1 : a);
         return new Base(r, g, b, alpha, tinted, sr, sg, sb, sideTinted, false);
