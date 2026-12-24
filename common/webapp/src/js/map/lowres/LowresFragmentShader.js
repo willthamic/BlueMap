@@ -110,14 +110,26 @@ void main() {
 		aoStrength *= 1.0 - distFac;
 		
 		if (aoStrength > 0.0) { 
+			// Averages 7x7 samples, 0.2 blocks apart. They only ever hit the 3x3 blocks around this one,
+			// so each block is read once and counts as often as samples hit it.
 			const float r = 3.0;
 			const float step = 0.2;
 			const float o = step / r * 0.1;
-			for (float vx = -r; vx <= r; vx++) {
-				for (float vz = -r; vz <= r; vz++) {
-					heightDiff = height - metaToHeight(texture(textureImage, posToMetaUV(vPosition.xz + vec2(vx * step, vz * step))));
+			vec2 block = floor(vPosition.xz);
+			vec3 hitsX = vec3(0.0);
+			vec3 hitsZ = vec3(0.0);
+			for (float v = -r; v <= r; v++) {
+				vec2 hit = floor(vPosition.xz + v * step) - block;
+				hitsX += vec3(equal(vec3(hit.x), vec3(-1.0, 0.0, 1.0)));
+				hitsZ += vec3(equal(vec3(hit.y), vec3(-1.0, 0.0, 1.0)));
+			}
+			for (int x = 0; x < 3; x++) {
+				for (int z = 0; z < 3; z++) {
+					float hits = hitsX[x] * hitsZ[z];
+					if (hits == 0.0) continue;
+					heightDiff = height - metaToHeight(texture(textureImage, posToMetaUV(block + vec2(x, z) - 0.5)));
 					if (heightDiff < 0.0) {
-						ao -= o;            
+						ao -= o * hits;
 					}
 				}
 			}
