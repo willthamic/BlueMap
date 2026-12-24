@@ -888,6 +888,9 @@ export class BlueMapApp {
     }
 
     takeScreenshot = () => {
+        // the canvas can only be read right after rendering, its content isn't kept once the frame is on screen
+        this.mapViewer.render(0);
+
         let link = document.createElement("a");
         link.download = "bluemap-screenshot.png";
         link.href = this.mapViewer.renderer.domElement.toDataURL('image/png');
