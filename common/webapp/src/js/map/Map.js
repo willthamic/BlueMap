@@ -28,10 +28,8 @@ import {
 	FrontSide,
 	NearestFilter,
 	NearestMipMapLinearFilter,
-	Raycaster,
 	ShaderMaterial,
-	Texture,
-	Vector3
+	Texture
 } from "three";
 import {RevalidatingFileLoader} from "../util/RevalidatingFileLoader";
 import {alert, dispatchEvent, getPixel, hashTile, stringToImage, vecArrToObj} from "../util/Utils";
@@ -40,6 +38,50 @@ import {TileLoader} from "./TileLoader";
 import {LowresTileLoader} from "./LowresTileLoader";
 import {reactive} from "vue";
 import {TextureAnimation} from "@/js/map/TextureAnimation";
+
+/**
+ * Finds the highest upwards-facing surface of a hires tile at x, z. This runs twice per frame on all triangles of a
+ * tile, so it reads the arrays directly: three.js' Raycaster gives the same result but takes much longer.
+ * @param model {Mesh}
+ * @param x {number}
+ * @param z {number}
+ * @param minY {number}
+ * @param maxY {number}
+ * @returns {number | null} null if there is no surface between minY and maxY
+ */
+function surfaceHeightAt(model, x, z, minY, maxY) {
+	const {array: position, itemSize} = model.geometry.attributes.position;
+	const index = model.geometry.index?.array;
+	const count = index ? index.length : position.length / itemSize;
+
+	// tiles are only scaled and moved, never rotated
+	const m = model.matrixWorld.elements;
+	const localX = (x - m[12]) / m[0], localZ = (z - m[14]) / m[10];
+
+	let highest = null;
+	for (let i = 0; i < count; i += 3) {
+		const a = (index ? index[i] : i) * itemSize;
+		const b = (index ? index[i + 1] : i + 1) * itemSize;
+		const c = (index ? index[i + 2] : i + 2) * itemSize;
+		const ax = position[a], az = position[a + 2];
+		const e1x = position[b] - ax, e1z = position[b + 2] - az;
+		const e2x = position[c] - ax, e2z = position[c + 2] - az;
+
+		// y of the face normal: skips walls and undersides
+		const det = e1z * e2x - e1x * e2z;
+		if (det <= 0) continue;
+
+		const px = localX - ax, pz = localZ - az;
+		const u = pz * e2x - px * e2z, v = px * e1z - pz * e1x;
+		if (u < 0 || v < 0 || u + v > det) continue;
+
+		const ay = position[a + 1];
+		const y = (ay + (u * (position[b + 1] - ay) + v * (position[c + 1] - ay)) / det) * m[5] + m[13];
+		if (y >= minY && y <= maxY && (highest === null || y > highest)) highest = y;
+	}
+
+	return highest;
+}
 
 export class Map {
 
@@ -88,8 +130,6 @@ export class Map {
 			views: ["perspective", "flat", "free"],
 			clientDecompression: clientDecompression
 		});
-
-		this.raycaster = new Raycaster();
 
 		/** @type {ShaderMaterial[]} */
 		this.hiresMaterial = null;
@@ -511,23 +551,13 @@ export class Map {
 	terrainHeightAt(x, z) {
 		if (!this.isLoaded) return false;
 
-		this.raycaster.set(
-			new Vector3(x, 300, z), // ray-start
-			new Vector3(0, -1, 0) // ray-direction
-		);
-		this.raycaster.near = 1;
-		this.raycaster.far = 300;
-		this.raycaster.layers.enableAll();
-
 		let hiresTileHash = hashTile(Math.floor((x - this.data.hires.translate.x) / this.data.hires.tileSize.x), Math.floor((z - this.data.hires.translate.z) / this.data.hires.tileSize.z));
 		let tile = this.hiresTileManager.tiles.get(hiresTileHash);
 
 		if (tile?.model) {
 			try {
-				let intersects = this.raycaster.intersectObjects([tile.model]);
-				if (intersects.length > 0) {
-					return intersects[0].point.y;
-				}
+				let height = surfaceHeightAt(tile.model, x, z, 0, 299);
+				if (height !== null) return height;
 			} catch (ignore) {
 				//empty
 			}
