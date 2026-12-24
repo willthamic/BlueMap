@@ -43,6 +43,10 @@ const SHADE_X = 1 - LIGHT_DIR[0] * 0.4, SHADE_Z = 1 - LIGHT_DIR[1] * 0.4;
 const AO = [0.25, 0.5, 0.75, 1.0];
 // a wall's foot touches two occluders in hires (the block in front below and its diagonal)
 const SIDE_AO = 0.5;
+// Coarser levels have no corner AO on tops, so the dark crease at the foot of each step is put on the wall's foot
+// instead, darker than SIDE_AO to make up for the missing top part; 0.3 matched hires brightness on a stepped hill.
+// Walls are still whole blocks high there, so this needs no extra triangles for one-block steps.
+const COARSE_SIDE_AO = 0.3;
 
 self.onmessage = async (e) => {
     const { id, url, revalidate } = e.data;
@@ -275,7 +279,6 @@ function build(buf) {
                                 const r = set.list[j];
                                 const c = SC[r];
                                 sides(r, ni, (lo, hi, l, ao) => {
-                                    if (!useAo) ao = 0;
                                     const k = `${lo},${hi},${l},${ao},${c}`;
                                     if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, t);
                                 });
@@ -293,10 +296,11 @@ function build(buf) {
                         };
                         // AO fades out within one block of the crease, like vanilla; stretched over a tall wall it
                         // would darken the whole wall towards its foot
+                        const foot = useAo ? SIDE_AO : COARSE_SIDE_AO;
                         let a = lo, b = hi;
-                        if ((ao & 1) && b - a > 1) { wall(a, a + 1, SIDE_AO, 1); a++; }
-                        if ((ao & 2) && b - a > 1) { wall(b - 1, b, 1, SIDE_AO); b--; }
-                        wall(a, b, (ao & 1) && a === lo ? SIDE_AO : 1, (ao & 2) && b === hi ? SIDE_AO : 1);
+                        if ((ao & 1) && b - a > 1) { wall(a, a + 1, foot, 1); a++; }
+                        if ((ao & 2) && b - a > 1) { wall(b - 1, b, 1, foot); b--; }
+                        wall(a, b, (ao & 1) && a === lo ? foot : 1, (ao & 2) && b === hi ? foot : 1);
                     }
                     open = next;
                 }
