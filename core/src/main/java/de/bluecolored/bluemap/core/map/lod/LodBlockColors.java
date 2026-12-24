@@ -255,7 +255,8 @@ public class LodBlockColors {
                 }
                 texture = texture(model, best.getTexture());
                 coverage = Math.min(1, bestArea);
-                if (bestTop >= 14 && bestTop < 16) topShade = INSET_TOP;
+                // a full block's top can come out of the rotation a hair below 16
+                if (bestTop >= 13.99f && bestTop < 15.99f) topShade = INSET_TOP;
                 if (best.getTintindex() >= 0) tinted = true;
                 if (bestSide != null) {
                     sideTexture = texture(model, bestSide.getTexture());
