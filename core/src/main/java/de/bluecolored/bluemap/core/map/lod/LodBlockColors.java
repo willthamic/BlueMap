@@ -193,10 +193,11 @@ public class LodBlockColors {
         // cross plants: average of their faces' textures, used only if no variant has an up face
         float pr = 0, pg = 0, pb = 0, pa = 0;
         // sides from parts of a multipart block that have no top (the cap faces of a huge mushroom block below the
-        // top layer, whose own top is the pore texture); they replace the sides of the part with the top. Faces with
-        // an "inside" texture are left out: on a mushroom cap those face the next cap block and can't be seen.
+        // top layer, whose own top is the pore texture); they give the sides when the part with the top has none.
+        // Faces with an "inside" texture are left out: on a mushroom cap those face the next cap block and can't be
+        // seen.
         float xr = 0, xg = 0, xb = 0, xa = 0;
-        boolean xTinted = false;
+        boolean xTinted = false, ownSides = false;
         boolean plantTinted = false;
         for (Variant variant : variants) {
             Model model = variant.getModel().getResource(resourcePack.getModels()::get);
@@ -281,6 +282,7 @@ public class LodBlockColors {
                 if (bestTop >= 13.99f && bestTop < 15.99f) topShade = INSET_TOP;
                 if (best.getTintindex() >= 0) tinted = true;
                 if (bestSide != null) {
+                    ownSides = true;
                     sideTexture = texture(model, bestSide.getTexture());
                     faceSideTinted = bestSide.getTintindex() >= 0;
                 }
@@ -320,7 +322,9 @@ public class LodBlockColors {
         sr /= sa;
         sg /= sa;
         sb /= sa;
-        if (xa > 0) {
+        // only when the part with the top has no sides itself: a chiseled bookshelf's sides are planks, the books are
+        // a separate part on its front
+        if (xa > 0 && !ownSides) {
             sr = xr / xa;
             sg = xg / xa;
             sb = xb / xa;
