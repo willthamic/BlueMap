@@ -75,9 +75,18 @@ let Stats = function () {
 
         end: function () {
 
-            frames ++;
-
             let time = ( performance || Date ).now();
+
+            // don't draw panels nobody sees
+            if ( mode === -1 ) {
+
+                prevTime = time;
+                frames = 0;
+                return time;
+
+            }
+
+            frames ++;
 
             msPanel.update( time - beginTime, 200 );
             lastFrameMsPanel.update( time - prevFrameTime, 200 )
