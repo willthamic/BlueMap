@@ -28,6 +28,10 @@ import {dispatchEvent} from "../util/Utils";
 import {Map} from "../map/Map";
 import {reactive} from "vue";
 
+// camera movement per second, relative to the distance to what it looks at
+const FAST_MOVE_PER_SECOND = 0.25;
+const SETTLE_MS = 150;
+
 export class ControlsManager {
 
 	/**
@@ -63,6 +67,10 @@ export class ControlsManager {
 
 		this.averageDeltaTime = 16;
 
+		// when the camera last moved fast compared to its distance, see isMovingFast()
+		this.lastFastMove = 0;
+		this.lastCameraPosition = new Vector3();
+
 		this._controls = null;
 
 		// start
@@ -86,7 +94,23 @@ export class ControlsManager {
 
 		if (this._controls) this._controls.update(this.averageDeltaTime, map);
 
+		this.updateSpeed(deltaTime);
 		this.updateCamera();
+	}
+
+	updateSpeed(deltaTime) {
+		const moved = this.lastCameraPosition.distanceTo(this.camera.position);
+		this.lastCameraPosition.copy(this.camera.position);
+		if (moved / Math.max(this.distance, 20) > FAST_MOVE_PER_SECOND * deltaTime / 1000) this.lastFastMove = performance.now();
+	}
+
+	/**
+	 * Detail that would change while the view moves often changes again before anyone can look at it, so the map
+	 * waits for the view to settle where it can. The slow end of a smoothed movement counts as settled.
+	 * @returns {boolean}
+	 */
+	isMovingFast() {
+		return performance.now() - this.lastFastMove < SETTLE_MS;
 	}
 
 	updateCamera() {
@@ -152,7 +176,8 @@ export class ControlsManager {
 				if (this.distance > 300) {
 					triggerDistance = this.mapViewer.data.loadedLowresViewDistance * 0.5;
 				} else {
-					triggerDistance = this.mapViewer.data.loadedHiresViewDistance * 0.5;
+					// while moving fast, wait until the view is about to leave the loaded hires area
+					triggerDistance = this.mapViewer.data.loadedHiresViewDistance * (this.isMovingFast() ? 1.5 : 0.5);
 				}
 			}
 

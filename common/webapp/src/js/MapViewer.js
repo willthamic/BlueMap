@@ -390,7 +390,8 @@ export class MapViewer {
 				perf?.begin("lodUpdate");
 				// same condition as in the LOD shader
 				const isCovered = this.controlsManager.distance < 1000 ? this.map.isCoveredByHires : undefined;
-				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight, isCovered);
+				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight, isCovered,
+					this.controlsManager.isMovingFast());
 				perf?.begin("lodDraw");
 				this.renderer.render(this.map.lodManager.scene, this.camera);
 				perf?.begin("lowres");

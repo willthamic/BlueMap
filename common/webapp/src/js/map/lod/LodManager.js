@@ -54,6 +54,9 @@ const FADE_MS = 200;
 // small zooms back and forth don't switch levels each time. Evenly spread, to draw about as much as without it.
 const REFINE_FACTOR = 1.15;
 const COARSEN_FACTOR = 0.87;
+// wider while the view moves fast, so a level that would only be right for a moment is skipped
+const MOVING_REFINE_FACTOR = 1.6;
+const MOVING_COARSEN_FACTOR = 0.7;
 // sections this far (relative to their distance) outside of the view are already loaded and picked like visible ones
 const VIEW_MARGIN = 0.2;
 
@@ -279,10 +282,13 @@ export class LodManager {
 	 * @param screenHeight {number} canvas height in CSS pixels, so detail doesn't scale with the pixel ratio
 	 * @param isCovered {function(number, number, number, number): boolean} whether hires hides this area (minX, minZ,
 	 * maxX, maxZ) completely
+	 * @param movingFast {boolean} see ControlsManager.isMovingFast()
 	 */
-	update(camera, shiftX, shiftZ, screenHeight, isCovered = () => false) {
+	update(camera, shiftX, shiftZ, screenHeight, isCovered = () => false, movingFast = false) {
 		if (!this.loaded) return;
 		this.frame++;
+		this.refineError = this.errorThreshold * (movingFast ? MOVING_REFINE_FACTOR : REFINE_FACTOR);
+		this.coarsenError = this.errorThreshold * (movingFast ? MOVING_COARSEN_FACTOR : COARSEN_FACTOR);
 
 		this.cameraPos.set(camera.position.x + shiftX, camera.position.y, camera.position.z + shiftZ);
 		this.pxPerUnit = screenHeight / (2 * Math.tan(MathUtils.DEG2RAD * camera.fov / 2));
@@ -366,7 +372,7 @@ export class LodManager {
 		}
 
 		const error = (1 << node.L) * this.pxPerUnit / dist;
-		node.refined = node.L > 0 && error > this.errorThreshold * (node.refined ? COARSEN_FACTOR : REFINE_FACTOR);
+		node.refined = node.L > 0 && error > (node.refined ? this.coarsenError : this.refineError);
 
 		// also requested and kept while finer sections are drawn, to stand in for the ones that aren't loaded yet
 		const section = this.request(node, 1e6 + node.L * 1e4 - dist);
