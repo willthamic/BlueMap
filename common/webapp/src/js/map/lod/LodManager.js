@@ -60,11 +60,14 @@ const MOVING_COARSEN_FACTOR = 0.7;
 // sections this far (relative to their distance) outside of the view are already loaded and picked like visible ones
 const VIEW_MARGIN = 0.2;
 // Seen from far above, the terrain's height barely shows and a LOD cell (one color for 2^L blocks) is coarser than a
-// lowres pixel, so lowres looks better there. Sections below this size of a block in pixels, seen at least this
-// steeply, are left to lowres. The two limits give some hysteresis, so a section doesn't flip back and forth.
+// lowres pixel, so lowres looks better there. LOD hides when a block below the camera is smaller than this in pixels
+// and the camera looks down at least this steeply. The two limits give some hysteresis, so it doesn't flip back and
+// forth. The whole view switches at once, since a border between the two is visible.
 const LOWRES_BLOCK_PX = 0.45;
 const LOD_BLOCK_PX = 0.55;
 const LOWRES_STEEPNESS = 0.8;
+// down to this size, sections are still loaded while hidden, so they are there after zooming in
+const PRELOAD_BLOCK_PX = 0.25;
 
 // All sections share their index (quads as the triangles 0,1,2 and 0,2,3), so only vertices go to the GPU for each.
 const quadIndices = {short: null, long: null};
@@ -173,6 +176,8 @@ export class LodManager {
 		// sections with a visible or fading quadrant
 		this.shown = new Set();
 		this.lastUpdate = 0;
+		// zoomed out so far that lowres looks better
+		this.leftToLowres = false;
 		this.queue = new Map();
 		this.ready = [];
 		this.inflight = 0;
@@ -304,8 +309,15 @@ export class LodManager {
 		this.projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
 		this.frustum.setFromProjectionMatrix(this.projScreen);
 
+		const blockPx = this.pxPerUnit / Math.max(1, this.cameraPos.y - 128);
+		this.leftToLowres = camera.matrixWorld.elements[9] > LOWRES_STEEPNESS &&
+			blockPx < (this.leftToLowres ? LOD_BLOCK_PX : LOWRES_BLOCK_PX);
+
 		const picked = [];
-		for (const root of this.roots) this.visit(root, picked);
+		if (!this.leftToLowres || blockPx > PRELOAD_BLOCK_PX) {
+			for (const root of this.roots) this.visit(root, picked);
+		}
+		if (this.leftToLowres) picked.length = 0;
 		const drawn = this.showPicked(picked, isCovered);
 
 		const t0 = performance.now();
@@ -377,12 +389,7 @@ export class LodManager {
 			return 2;
 		}
 
-		const blockPx = this.pxPerUnit / dist;
-		node.lowres = (c.y - py) / dist > LOWRES_STEEPNESS && blockPx < (node.lowres ? LOD_BLOCK_PX : LOWRES_BLOCK_PX);
-		// counted as covered, so no coarser section stands in. Lowres draws wherever LOD leaves the stencil unset.
-		if (node.lowres) return 2;
-
-		const error = (1 << node.L) * blockPx;
+		const error = (1 << node.L) * this.pxPerUnit / dist;
 		node.refined = node.L > 0 && error > (node.refined ? this.coarsenError : this.refineError);
 
 		// also requested and kept while finer sections are drawn, to stand in for the ones that aren't loaded yet
