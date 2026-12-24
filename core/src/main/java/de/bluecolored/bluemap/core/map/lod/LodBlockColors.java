@@ -25,6 +25,7 @@
 package de.bluecolored.bluemap.core.map.lod;
 
 import com.flowpowered.math.vector.Vector3f;
+import com.flowpowered.math.vector.Vector3i;
 import de.bluecolored.bluemap.core.map.hires.block.color.BlockColorCalculator;
 import de.bluecolored.bluemap.core.resources.ResourcePath;
 import de.bluecolored.bluemap.core.resources.pack.resourcepack.ResourcePack;
@@ -36,6 +37,7 @@ import de.bluecolored.bluemap.core.resources.pack.resourcepack.model.TextureVari
 import de.bluecolored.bluemap.core.resources.pack.resourcepack.texture.Texture;
 import de.bluecolored.bluemap.core.util.Direction;
 import de.bluecolored.bluemap.core.util.math.Color;
+import de.bluecolored.bluemap.core.util.math.VectorM3f;
 import de.bluecolored.bluemap.core.world.BlockState;
 import de.bluecolored.bluemap.core.world.block.BlockNeighborhood;
 
@@ -213,19 +215,24 @@ public class LodBlockColors {
                 float bestArea = 0, bestTop = 16;
                 for (Element element : elements) {
                     if (element.getRotation().getAngle() != 0) continue;
-                    Face up = element.getFaces().get(Direction.UP);
+                    // the face that ends up on top once the variant's rotation is applied: huge mushroom blocks and
+                    // other multipart blocks have single-face models that the blockstate turns to face up
+                    Face up = null;
+                    for (var entry : element.getFaces().entrySet()) {
+                        if (rotated(variant, entry.getKey().toVector()).y > 0.5f) up = entry.getValue();
+                    }
                     if (up == null) continue;
-                    Vector3f from = element.getFrom(), to = element.getTo();
-                    float area = Math.abs((to.getX() - from.getX()) * (to.getZ() - from.getZ())) / 256f;
+                    VectorM3f from = rotated(variant, element.getFrom()), to = rotated(variant, element.getTo());
+                    float area = Math.abs((to.x - from.x) * (to.z - from.z)) / 256f;
                     if (area > bestArea) {
                         bestArea = area;
                         best = up;
-                        bestTop = to.getY();
+                        bestTop = Math.max(from.y, to.y);
                         // first untinted side face of that element; tinted ones are overlays (grass side fringe)
                         bestSide = null;
-                        for (Direction d : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
-                            Face side = element.getFaces().get(d);
-                            if (side == null) continue;
+                        for (var entry : element.getFaces().entrySet()) {
+                            if (Math.abs(rotated(variant, entry.getKey().toVector()).y) > 0.5f) continue;
+                            Face side = entry.getValue();
                             if (bestSide == null || (bestSide.getTintindex() >= 0 && side.getTintindex() < 0)) bestSide = side;
                         }
                     }
@@ -293,6 +300,19 @@ public class LodBlockColors {
         // leaves and other cutout textures with mostly opaque pixels count as solid, like the spike's colors.py
         float alpha = liquid ? Math.min(a, 1) : (a > 0.5f ? 1 : a);
         return new Base(r, g, b, alpha, tinted, sr, sg, sb, sideTinted, false);
+    }
+
+    /** A face direction as a vector, turned by the variant's rotation */
+    private static VectorM3f rotated(Variant variant, Vector3i direction) {
+        VectorM3f v = new VectorM3f(direction.getX(), direction.getY(), direction.getZ());
+        return variant.isTransformed() ? v.rotateAndScale(variant.getTransformMatrix()) : v;
+    }
+
+    /** A model position (0..16), turned by the variant's rotation around the block's center */
+    private static VectorM3f rotated(Variant variant, Vector3f position) {
+        VectorM3f v = new VectorM3f(position.getX() / 16, position.getY() / 16, position.getZ() / 16);
+        if (variant.isTransformed()) v.transform(variant.getTransformMatrix());
+        return v.mul(16);
     }
 
     private Texture texture(Model model, TextureVariable variable) {
