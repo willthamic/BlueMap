@@ -160,7 +160,7 @@ public class MapStorageRequestHandler extends HttpGetHandler {
         return response;
     }
 
-    private static boolean acceptsEncoding(HttpHeaderCarrier headerCarrier, String encoding) {
+    static boolean acceptsEncoding(HttpHeaderCarrier headerCarrier, String encoding) {
         HttpHeader header = headerCarrier.getHeader("Accept-Encoding");
         if (header == null) return false;
 

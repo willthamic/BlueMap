@@ -26,12 +26,15 @@ package de.bluecolored.bluemap.common.web;
 
 import de.bluecolored.bluemap.common.web.http.*;
 import de.bluecolored.bluemap.core.logger.Logger;
+import de.bluecolored.bluemap.core.storage.compression.Compression;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.Setter;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -151,11 +154,34 @@ public class FileRequestHandler extends HttpGetHandler {
 
         //send response
         try {
+            if (isCompressible(filetype)) {
+                response.setHeader("Vary", "Accept-Encoding");
+                if (MapStorageRequestHandler.acceptsEncoding(request, Compression.GZIP.getId())) {
+                    ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
+                    try (OutputStream os = Compression.GZIP.compress(byteOut)) {
+                        Files.copy(filePath, os);
+                    }
+                    response.setHeader("Content-Encoding", Compression.GZIP.getId());
+                    response.setBody(byteOut.toByteArray());
+                    return response;
+                }
+            }
+
             response.setBody(Files.newInputStream(filePath));
             return response;
         } catch (FileNotFoundException e) {
             return new HttpResponse(HttpStatusCode.NOT_FOUND);
         }
+    }
+
+    /**
+     * @return true for text-like files, images are already compressed
+     */
+    private static boolean isCompressible(String fileEnding) {
+        return switch (fileEnding) {
+            case "js", "css", "html", "htm", "shtml", "json", "conf", "svg", "xml", "webmanifest", "map", "ttf" -> true;
+            default -> false;
+        };
     }
 
     private static String toContentType(String fileEnding) {
