@@ -114,7 +114,7 @@ export class LodManager {
 		this.fastSamples = 0;
 
 		this.scene = new Scene();
-		this.scene.autoUpdate = false;
+		this.scene.matrixWorldAutoUpdate = false;
 		this.material = new ShaderMaterial({
 			uniforms: uniforms,
 			vertexShader: LOD_VERTEX_SHADER,
@@ -132,7 +132,7 @@ export class LodManager {
 
 		// translucent runs, drawn after hires
 		this.waterScene = new Scene();
-		this.waterScene.autoUpdate = false;
+		this.waterScene.matrixWorldAutoUpdate = false;
 		this.waterMaterial = new ShaderMaterial({
 			uniforms: waterMaterial ? {
 				...uniforms,
