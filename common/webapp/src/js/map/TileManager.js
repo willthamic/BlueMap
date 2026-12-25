@@ -37,6 +37,8 @@ export class TileManager {
 
     static fadeMs = 200;
 
+    static retryFailedMs = 10000;
+
     /**
      * @param tileLoader {TileLoader | LowresTileLoader}
      * @param onTileLoad {function(Tile)}
@@ -209,7 +211,7 @@ export class TileManager {
 
         this.currentlyLoading++;
 
-        tile = new Tile(x, z, this.handleLoadedTile, this.handleUnloadedTile);
+        tile = new Tile(x, z, this.handleLoadedTile, this.handleUnloadedTile, this.handleFailedTile);
         this.tiles.set(tileHash, tile);
         tile.load(this.tileLoader)
             .then(() => {
@@ -327,6 +329,15 @@ export class TileManager {
      */
     isCovering(tile) {
         return !!tile?.model && !this.arrivedTiles.has(tile) && !this.fadingIn.has(tile);
+    }
+
+    handleFailedTile = tile => {
+        setTimeout(() => {
+            let tileHash = hashTile(tile.x, tile.z);
+            if (this.tiles.get(tileHash) !== tile || tile.loading || tile.loaded) return;
+            this.tiles.delete(tileHash);
+            this.loadCloseTiles();
+        }, TileManager.retryFailedMs);
     }
 
     handleUnloadedTile = tile => {

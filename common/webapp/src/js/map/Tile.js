@@ -29,8 +29,9 @@ export class Tile {
      * @param z {number}
      * @param onLoad {function(Tile)}
      * @param onUnload {function(Tile)}
+     * @param onFail {function(Tile)} called when loading failed in a way that may work later
      */
-    constructor(x, z, onLoad, onUnload) {
+    constructor(x, z, onLoad, onUnload, onFail = () => {}) {
         Object.defineProperty( this, 'isTile', { value: true } );
 
         /** @type {THREE.Mesh} */
@@ -38,6 +39,7 @@ export class Tile {
 
         this.onLoad = onLoad;
         this.onUnload = onUnload;
+        this.onFail = onFail;
 
         this.x = x;
         this.z = z;
@@ -67,8 +69,12 @@ export class Tile {
 
                 this.model = model;
                 this.onLoad(this);
-            }, () => {
+            }, error => {
+                const cancelled = this.unloaded;
                 this.unload();
+                // fetch throws a TypeError if the connection fails; 204 and 404 mean that the tile doesn't exist
+                const status = error?.response?.status;
+                if (!cancelled && (error instanceof TypeError || (status && status !== 204 && status !== 404))) this.onFail(this);
             })
             .finally(() => {
                 this.loading = false;

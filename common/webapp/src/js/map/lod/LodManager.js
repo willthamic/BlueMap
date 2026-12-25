@@ -267,19 +267,16 @@ export class LodManager {
 		const section = this.sections.get(job.key);
 		if (!section) return;
 		if (!event.data.ok) {
-			// a failed fetch would otherwise leave a permanent hole, so try a few more times
+			// a failed fetch would otherwise leave a permanent hole
 			section.failures = (section.failures ?? 0) + 1;
 			console.warn(`LOD section ${job.key} failed (${section.failures}x):`, event.data.error);
-			if (section.failures >= 3) {
-				section.state = "empty";
-			} else {
-				setTimeout(() => {
-					if (section.state === "loading") section.state = "queued";
-					this.onChange();
-				}, 1000 * section.failures);
-			}
+			setTimeout(() => {
+				if (section.state === "loading") section.state = "queued";
+				this.onChange();
+			}, Math.min(1000 * 2 ** (section.failures - 1), 30000));
 			return;
 		}
+		section.failures = 0;
 		this.revalidatedUrls?.add(job.href);
 		this.ready.push({section, result: event.data});
 		this.onChange();
