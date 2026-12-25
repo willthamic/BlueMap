@@ -50,6 +50,14 @@ const UPLOAD_BUDGET_BYTES = 3e6;
 const CACHE_LIMIT = 2500;
 const GPU_BUDGET = 300e6;
 const FADE_MS = 200;
+// Automatic detail (see adaptToFrameTime): below 25 fps is slow, above 45 fps is fast
+const SLOW_FRAME_MS = 40;
+const FAST_FRAME_MS = 22;
+const SLOW_FOR_MS = 2000;
+const RECOVER_MS = 1000;
+// wait before trying more detail without knowing if it will be fast enough, longer each time it wasn't
+const RETRY_MS = 2000;
+const MAX_RETRY_MS = 120000;
 // An area is refined when its error gets this much above the threshold and coarsened when it gets this much below, so
 // small zooms back and forth don't switch levels each time. Evenly spread, to draw about as much as without it.
 const REFINE_FACTOR = 1.15;
@@ -121,9 +129,14 @@ export class LodManager {
 		this.errorThreshold = 3;
 		this.minErrorThreshold = 3;
 		this.maxErrorThreshold = 12;
-		this.frameTimeAvg = 0;
-		this.frameSamples = 0;
-		this.fastSamples = 0;
+		this.frameTimes = [];
+		this.slowMs = 0;
+		this.lastDetailChange = 0;
+		// more detail than what last ran well is being tried, starting from trialFrom, where frames took trialMs
+		this.onTrial = false;
+		this.trialFrom = 0;
+		this.trialMs = 0;
+		this.retryMs = RETRY_MS;
 
 		this.scene = new Scene();
 		this.scene.matrixWorldAutoUpdate = false;
@@ -213,30 +226,74 @@ export class LodManager {
 
 	/**
 	 * Trades detail for speed on slow devices: coarser when frames stay slow while the view moves, back towards
-	 * full detail once there is clear headroom. The gap between the two limits keeps detail from flipping back
-	 * and forth, and decisions are made only every 30 frames so newly loaded sections can settle in first.
+	 * full detail once they don't.
 	 * @param ms {number} time since the previous frame, only for frames drawn back to back
+	 * @param now {number} current time in milliseconds
 	 */
-	adaptToFrameTime(ms) {
-		// a single long hitch (tab switch, GC) shouldn't count as much as steady lag
-		ms = Math.min(ms, 100);
-		this.frameTimeAvg = this.frameSamples === 0 ? ms : this.frameTimeAvg * 0.9 + ms * 0.1;
-		if (++this.frameSamples < 30) return;
-		this.frameSamples = 0;
+	adaptToFrameTime(ms, now = performance.now()) {
+		// a tab switch isn't lag
+		this.frameTimes.push(Math.min(ms, 100));
+		if (this.frameTimes.length < 30) return;
+		const duration = this.frameTimes.reduce((sum, t) => sum + t, 0);
+		// the median, so a few long frames in between don't count
+		const median = this.frameTimes.sort((a, b) => a - b)[15];
+		this.frameTimes = [];
 
-		// below 25 fps
-		if (this.frameTimeAvg > 40 && this.errorThreshold < this.maxErrorThreshold) {
-			this.errorThreshold = Math.min(this.maxErrorThreshold, this.errorThreshold * 1.25);
-			this.fastSamples = 0;
-		// above 45 fps
-		} else if (this.frameTimeAvg < 22 && this.errorThreshold > this.minErrorThreshold) {
-			// coming back is slower than going down, or detail keeps changing visibly while the view moves
-			if (++this.fastSamples < 4) return;
-			this.fastSamples = 0;
-			this.errorThreshold = Math.max(this.minErrorThreshold, this.errorThreshold / 1.1);
-		} else {
-			this.fastSamples = 0;
+		if (median > SLOW_FRAME_MS) {
+			// short stalls pass on their own
+			this.slowMs += duration;
+			if (this.onTrial) this.endFailedTrial(now);
+			else if (this.slowMs >= SLOW_FOR_MS) this.setErrorThreshold(this.errorThreshold * 1.25, now);
+			return;
 		}
+		this.slowMs = 0;
+
+		if (median < FAST_FRAME_MS) {
+			this.onTrial = false;
+			if (this.errorThreshold <= this.minErrorThreshold) this.retryMs = RETRY_MS;
+			else if (now - this.lastDetailChange >= RECOVER_MS) this.setErrorThreshold(this.errorThreshold / 1.1, now);
+			return;
+		}
+
+		// In between, the device may be busy, or held to 30 fps whatever is drawn. Only trying more detail can tell.
+		if (this.onTrial && median > this.trialMs * 1.1) {
+			this.endFailedTrial(now);
+		} else if (now - this.lastDetailChange >= this.retryMs) {
+			this.tryMoreDetail(1.1, median, now);
+		}
+	}
+
+	/**
+	 * Called instead of adaptToFrameTime while the view rests. Speed can't be measured then, but it also matters less,
+	 * so detail lost to a stall comes back. If that turns out too slow in the next movement, it takes longer each time.
+	 * @param now {number} current time in milliseconds
+	 */
+	recoverAtRest(now = performance.now()) {
+		this.frameTimes = [];
+		this.slowMs = 0;
+		if (now - this.lastDetailChange < this.retryMs || this.busy) return;
+		this.tryMoreDetail(1.25, Infinity, now);
+	}
+
+	tryMoreDetail(factor, frameMs, now) {
+		if (this.errorThreshold <= this.minErrorThreshold) return;
+		if (!this.onTrial) {
+			this.trialMs = frameMs;
+			this.trialFrom = this.errorThreshold;
+		}
+		this.onTrial = true;
+		this.setErrorThreshold(this.errorThreshold / factor, now);
+	}
+
+	endFailedTrial(now) {
+		this.retryMs = Math.min(this.retryMs * 3, MAX_RETRY_MS);
+		this.onTrial = false;
+		this.setErrorThreshold(this.trialFrom, now);
+	}
+
+	setErrorThreshold(value, now) {
+		this.errorThreshold = MathUtils.clamp(value, this.minErrorThreshold, this.maxErrorThreshold);
+		this.lastDetailChange = now;
 	}
 
 	/**

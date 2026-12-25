@@ -312,8 +312,9 @@ export class MapViewer {
 		if (delta >= 50 || active) {
 			// Only frames drawn back to back say anything about speed, since idle frames are spaced out on purpose.
 			// The benchmark sets its own detail levels.
-			if (active && this.lastFrameActive && this.map?.lodManager && this.camera.ortho === 0 && !this.lodDisabled && !this.perf) {
-				this.map.lodManager.adaptToFrameTime(delta);
+			if (this.map?.lodManager && this.camera.ortho === 0 && !this.lodDisabled && !this.perf) {
+				if (!active) this.map.lodManager.recoverAtRest(now);
+				else if (this.lastFrameActive) this.map.lodManager.adaptToFrameTime(delta, now);
 			}
 			this.lastFrameActive = active;
 			this.lastFrame = now;
