@@ -109,6 +109,10 @@ varying vec2 vLight;
 varying vec3 vWorldPosition;
 ${QUAD_FADE_PARS}
 void main() {
+	// before any discard: derivatives are undefined on some GPUs once a neighboring pixel is discarded
+#ifndef LIQUID_SURFACE
+	vec3 worldPerPx = fwidth(vWorldPosition);
+#endif
 ${QUAD_FADE}
 	// hires tiles take over where they are loaded
 	if (distance < 1000.0 && texture(hiresTileMap.map, ((vWorldPosition.xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos) / hiresTileMap.size + 0.5).r > 0.75) discard;
@@ -123,7 +127,6 @@ ${QUAD_FADE}
 	vec3 color = vColor.rgb * mix(ambientLight, 1.0, light / 15.0);
 	gl_FragColor = vec4(color, vColor.a);
 #else
-	vec3 worldPerPx = fwidth(vWorldPosition);
 	float blockPx = 1.0 / max(max(worldPerPx.x, worldPerPx.y), max(worldPerPx.z, 1e-4));
 	float ao = mix(mix(1.0, vColor.a, AO_FAR_STRENGTH), vColor.a, smoothstep(AO_SHARP_FROM_PX, AO_SHARP_PX, blockPx));
 	vec3 color = vColor.rgb * ao * mix(ambientLight, 1.0, light / 15.0);
