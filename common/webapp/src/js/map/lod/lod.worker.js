@@ -141,11 +141,14 @@ function build(buf) {
             const r = (c & 255) * f, g = ((c >>> 8) & 255) * f, b = ((c >>> 16) & 255) * f, a = c >>> 24;
             const q = n * 16;
             aoTmp[0] = a0; aoTmp[1] = a1; aoTmp[2] = a2; aoTmp[3] = a3;
+            // opaque faces send AO in alpha, so the shader can soften it where steps shrink to a pixel and flicker
+            const aoInAlpha = a === 255;
             for (let k = 0; k < 4; k++) {
-                col[q + k * 4] = Math.min(255, r * aoTmp[k]);
-                col[q + k * 4 + 1] = Math.min(255, g * aoTmp[k]);
-                col[q + k * 4 + 2] = Math.min(255, b * aoTmp[k]);
-                col[q + k * 4 + 3] = a;
+                const shadeAo = aoInAlpha ? 1 : aoTmp[k];
+                col[q + k * 4] = Math.min(255, r * shadeAo);
+                col[q + k * 4 + 1] = Math.min(255, g * shadeAo);
+                col[q + k * 4 + 2] = Math.min(255, b * shadeAo);
+                col[q + k * 4 + 3] = aoInAlpha ? Math.round(255 * aoTmp[k]) : a;
             }
             n++;
         }

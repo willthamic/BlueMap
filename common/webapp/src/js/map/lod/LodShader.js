@@ -83,6 +83,10 @@ varying vec2 vSectionPosition;
 export const LOD_FRAGMENT_SHADER = `
 ${ShaderChunk.logdepthbuf_pars_fragment}
 
+#define AO_FAR_STRENGTH 0.3
+#define AO_SHARP_FROM_PX 3.0
+#define AO_SHARP_PX 8.0
+
 #ifndef texture
 	#define texture texture2D
 #endif
@@ -111,9 +115,20 @@ ${QUAD_FADE}
 
 	// same light model as the hires shader
 	float light = mix(vLight.y, max(vLight.x, vLight.y), sunlightStrength);
-	vec3 color = vColor.rgb * mix(ambientLight, 1.0, light / 15.0);
 
+	// AO comes in alpha. Once a block is only a few pixels on screen, the dark step edges become thin lines that
+	// alias into moving patterns, so they fade to a weaker darkening that keeps about the same average brightness.
+	// Translucent runs (the fallback water material) have their real alpha there instead.
+#ifdef LIQUID_SURFACE
+	vec3 color = vColor.rgb * mix(ambientLight, 1.0, light / 15.0);
 	gl_FragColor = vec4(color, vColor.a);
+#else
+	vec3 worldPerPx = fwidth(vWorldPosition);
+	float blockPx = 1.0 / max(max(worldPerPx.x, worldPerPx.y), max(worldPerPx.z, 1e-4));
+	float ao = mix(mix(1.0, vColor.a, AO_FAR_STRENGTH), vColor.a, smoothstep(AO_SHARP_FROM_PX, AO_SHARP_PX, blockPx));
+	vec3 color = vColor.rgb * ao * mix(ambientLight, 1.0, light / 15.0);
+	gl_FragColor = vec4(color, 1.0);
+#endif
 
 	${ShaderChunk.logdepthbuf_fragment}
 }
