@@ -276,8 +276,9 @@ function build(buf) {
         }
 
         // ---- sides, greedy along each face line: key (lo, hi, light, ao, rgba) -> start ----
-        // drawn as their own group, see LodManager.wallMaterial
-        const sideStart = n;
+        // drawn as their own group, see LodManager.wallMaterial, but only next to columns without data: elsewhere
+        // lowres has nothing to fill in, and drawing it over walls there shows specks where lowres is taller than LOD
+        const sideStart = counts.includes(0) ? n : undefined;
         for (let dir = 0; dir < 4; dir++) {
             const alongZ = dir < 2;
             const nOff = dir === 0 ? 1 : dir === 1 ? -1 : dir === 2 ? B : -B;

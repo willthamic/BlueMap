@@ -639,6 +639,8 @@ export class LodManager {
 		if (data.sideStart !== undefined) {
 			geometry.addGroup(0, data.sideStart * 6, 0);
 			geometry.addGroup(data.sideStart * 6, (data.quads - data.sideStart) * 6, 1);
+		} else {
+			geometry.addGroup(0, data.quads * 6, 0);
 		}
 		const S = this.sectionSize;
 		geometry.boundingBox = new Box3(new Vector3(0, data.minY, 0), new Vector3(S, data.maxY, S));
