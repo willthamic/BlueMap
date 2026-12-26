@@ -154,6 +154,14 @@ export class LodManager {
 			stencilZPass: ReplaceStencilOp,
 		});
 		this.fadeMaterial = this.createFadeMaterial(this.material);
+		// walls mark the stencil with 2 instead: where LOD has no data, the walls around the hole reach deep down, and
+		// lowres in front of them is still drawn (see MapViewer.renderLowresOverLod)
+		this.wallMaterial = this.material.clone();
+		this.wallMaterial.uniforms = this.material.uniforms;
+		this.wallMaterial.stencilRef = 2;
+		this.wallFadeMaterial = this.createFadeMaterial(this.wallMaterial);
+		this.opaqueMaterials = [this.material, this.wallMaterial];
+		this.opaqueFadeMaterials = [this.fadeMaterial, this.wallFadeMaterial];
 
 		// translucent runs, drawn after hires
 		this.waterScene = new Scene();
@@ -556,7 +564,7 @@ export class LodManager {
 			}
 			if (section.mesh) {
 				section.mesh.visible = visible;
-				section.mesh.material = full ? this.material : this.fadeMaterial;
+				section.mesh.material = full ? this.opaqueMaterials : this.opaqueFadeMaterials;
 			}
 			if (section.waterMesh) {
 				section.waterMesh.visible = visible;
@@ -611,7 +619,7 @@ export class LodManager {
 			// a reloaded section takes over its old meshes' visibility, so it doesn't blink for a frame
 			const wasVisible = !!(section.mesh?.visible || section.waterMesh?.visible);
 			this.dropMeshes(section);
-			if (result.opaque) section.mesh = this.createMesh(section, result.opaque, this.material, this.scene);
+			if (result.opaque) section.mesh = this.createMesh(section, result.opaque, this.opaqueMaterials, this.scene);
 			if (result.water) section.waterMesh = this.createMesh(section, result.water, this.waterMaterial, this.waterScene);
 			if (section.mesh) section.mesh.visible = wasVisible;
 			if (section.waterMesh) section.waterMesh.visible = wasVisible;
@@ -628,6 +636,10 @@ export class LodManager {
 		geometry.setAttribute("lodColor", new BufferAttribute(data.col, 4, true));
 		geometry.setIndex(quadIndex(data.quads));
 		geometry.setDrawRange(0, data.quads * 6);
+		if (data.sideStart !== undefined) {
+			geometry.addGroup(0, data.sideStart * 6, 0);
+			geometry.addGroup(data.sideStart * 6, (data.quads - data.sideStart) * 6, 1);
+		}
 		const S = this.sectionSize;
 		geometry.boundingBox = new Box3(new Vector3(0, data.minY, 0), new Vector3(S, data.maxY, S));
 		geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
@@ -743,6 +755,8 @@ export class LodManager {
 		this.workers = [];
 		this.material.dispose();
 		this.fadeMaterial.dispose();
+		this.wallMaterial.dispose();
+		this.wallFadeMaterial.dispose();
 		this.waterMaterial.dispose();
 		this.waterFadeMaterial.dispose();
 	}

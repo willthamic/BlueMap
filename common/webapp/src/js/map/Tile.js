@@ -100,6 +100,7 @@ export class Tile {
         else if (model.userData?.tileType === "lowres") {
             model.material.uniforms.textureImage.value.dispose();
             model.material.dispose();
+            model.userData.pushbackMaterial?.dispose();
         }
     }
 

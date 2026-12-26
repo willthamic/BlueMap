@@ -22,7 +22,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-import {Color, PerspectiveCamera, Raycaster, Scene, Vector2, Vector3, WebGLRenderer} from "three";
+import {Color, EqualStencilFunc, PerspectiveCamera, Raycaster, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer} from "three";
 import {Map} from "./map/Map";
 import {SkyboxScene} from "./skybox/SkyboxScene";
 import {ControlsManager} from "./controls/ControlsManager";
@@ -416,6 +416,7 @@ export class MapViewer {
 					if (i === 0 && useLod) drawLod();
 
 					this.renderer.render(this.map.lowresTileManager[i].sceneParent, this.camera);
+					if (i === 0 && useLod) this.renderLowresOverLod(this.map.lowresTileManager[i]);
 
 					if (i !== 0) this.renderer.clearDepth(); // clear depth-buffer for all lowres except the highest
 				}
@@ -507,6 +508,36 @@ export class MapViewer {
 		} else {
 			return Promise.resolve();
 		}
+	}
+
+	/**
+	 * Draws the finest lowres level once more on the pixels of LOD walls, but only where lowres is clearly closer to
+	 * the camera. Where LOD has no data, the walls around the hole reach deep down; without this they keep lowres out
+	 * of the hole and show as black strips. Pushed back a little, lowres still loses against LOD cliffs at its place.
+	 */
+	renderLowresOverLod(tileManager) {
+		const swapped = [];
+		tileManager.scene.traverse(object => {
+			if (!object.isMesh || object.userData.tileType !== "lowres") return;
+			const material = object.material;
+			object.userData.pushbackMaterial ??= new ShaderMaterial({
+				uniforms: material.uniforms,
+				vertexShader: material.vertexShader,
+				fragmentShader: material.fragmentShader,
+				defines: {LOD_PUSHBACK: "0.02"},
+				depthWrite: true,
+				depthTest: true,
+				vertexColors: true,
+				side: material.side,
+				stencilWrite: true,
+				stencilRef: 2,
+				stencilFunc: EqualStencilFunc,
+			});
+			object.material = object.userData.pushbackMaterial;
+			swapped.push([object, material]);
+		});
+		if (swapped.length) this.renderer.render(tileManager.sceneParent, this.camera);
+		for (const [object, material] of swapped) object.material = material;
 	}
 
 	/**

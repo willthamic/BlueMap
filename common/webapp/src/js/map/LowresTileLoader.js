@@ -29,7 +29,7 @@ import {
     FrontSide,
     ShaderMaterial,
     NearestFilter,
-    NotEqualStencilFunc,
+    EqualStencilFunc,
     ClampToEdgeWrapping,
     NearestMipMapLinearFilter,
     Vector2
@@ -123,10 +123,10 @@ export class LowresTileLoader {
                             vertexColors: true,
                             side: FrontSide,
                             wireframe: false,
-                            // skip pixels 3D LOD already drew (stencil 1); without LOD the stencil stays 0
+                            // skip pixels 3D LOD already drew (stencil 1 or 2); without LOD the stencil stays 0
                             stencilWrite: true,
-                            stencilRef: 1,
-                            stencilFunc: NotEqualStencilFunc,
+                            stencilRef: 0,
+                            stencilFunc: EqualStencilFunc,
                         });
 
                         let object = new Mesh(this.geometry, material);

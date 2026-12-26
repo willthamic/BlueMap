@@ -266,6 +266,8 @@ function build(buf) {
         }
 
         // ---- sides, greedy along each face line: key (lo, hi, light, ao, rgba) -> start ----
+        // drawn as their own group, see LodManager.wallMaterial
+        const sideStart = n;
         for (let dir = 0; dir < 4; dir++) {
             const alongZ = dir < 2;
             const nOff = dir === 0 ? 1 : dir === 1 ? -1 : dir === 2 ? B : -B;
@@ -313,7 +315,7 @@ function build(buf) {
         if (!n) return null;
         return {
             pos: pos.slice(0, n * 16), col: col.slice(0, n * 16),
-            quads: n, minY, maxY,
+            quads: n, sideStart, minY, maxY,
         };
     }
 }
