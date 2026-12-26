@@ -72,6 +72,15 @@ const QUAD_FADE = `
 #endif
 `;
 
+// Whether a loaded hires tile covers this point. Sampled at the tile's texel center: between texels the filtered
+// value lets LOD water through along the edge of the hires area, drawn over hires water as lighter dashes.
+const HIRES_COVERS = `
+bool hiresCovers(vec2 xz) {
+	vec2 tile = floor((xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos + hiresTileMap.size * 0.5);
+	return texture(hiresTileMap.map, (tile + 0.5) / hiresTileMap.size).r > 0.75;
+}
+`;
+
 const QUAD_FADE_PARS = `
 #ifdef QUAD_FADE
 uniform vec4 quadFade;
@@ -108,6 +117,7 @@ varying vec4 vColor;
 varying vec2 vLight;
 varying vec3 vWorldPosition;
 ${QUAD_FADE_PARS}
+${HIRES_COVERS}
 void main() {
 	// before any discard: derivatives are undefined on some GPUs once a neighboring pixel is discarded
 #ifndef LIQUID_SURFACE
@@ -115,7 +125,7 @@ void main() {
 #endif
 ${QUAD_FADE}
 	// hires tiles take over where they are loaded
-	if (distance < 1000.0 && texture(hiresTileMap.map, ((vWorldPosition.xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos) / hiresTileMap.size + 0.5).r > 0.75) discard;
+	if (distance < 1000.0 && hiresCovers(vWorldPosition.xz)) discard;
 
 	// same light model as the hires shader
 	float light = mix(vLight.y, max(vLight.x, vLight.y), sunlightStrength);
@@ -164,9 +174,10 @@ varying vec4 vColor;
 varying vec2 vLight;
 varying vec3 vWorldPosition;
 ${QUAD_FADE_PARS}
+${HIRES_COVERS}
 void main() {
 ${QUAD_FADE}
-	if (distance < 1000.0 && texture(hiresTileMap.map, ((vWorldPosition.xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos) / hiresTileMap.size + 0.5).r > 0.75) discard;
+	if (distance < 1000.0 && hiresCovers(vWorldPosition.xz)) discard;
 
 	// tops get x/z, sides (one of x or z is constant there) get a mix with y
 	vec2 uv = vWorldPosition.xz + vWorldPosition.y;

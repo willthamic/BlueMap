@@ -44,7 +44,9 @@ const AO = [0.25, 0.5, 0.75, 1.0];
 // a wall's foot touches two occluders in hires (the block in front below and its diagonal)
 const SIDE_AO = 0.5;
 // how much darker translucent runs 15 or more blocks deep get, see build()
-const WATER_DEEP_SHADE = 0.1;
+// opaque walls higher than this many blocks are drawn as their own group, see mesh()
+const TALL_WALL = 24;
+const WATER_DEEP_SHADE = 0.06;
 // Coarser levels have no corner AO on tops, so the dark crease at the foot of each step is put on the wall's foot
 // instead, darker than SIDE_AO to make up for the missing top part; 0.3 matched hires brightness on a stepped hill.
 // Walls are still whole blocks high there, so this needs no extra triangles for one-block steps.
@@ -176,6 +178,15 @@ function build(buf) {
         // Exposed spans of run r's side [bot, top+1) against neighbour column ni.
         // emit(lo, hi, light, aoFlags): light of the neighbour's air there; aoFlags bit0 = neighbour solid right under
         // the span (crease at the foot of a wall), bit1 = neighbour solid right over it (crease under an overhang).
+        // light just below the lowest run of column ci (any run, water too) that reaches up to y or above, full sky if
+        // none.
+        // The opaque mesh doesn't see water runs, so without this a wall under water would count as open to the sky.
+        function lightAbove(ci, y) {
+            let l = 0xF0;
+            for (let r = offs[ci]; r < offs[ci + 1] && T[r] >= y; r++) l = LB[r];
+            return l;
+        }
+
         function sides(r, ni, emit) {
             const lo = Bo[r], hi = T[r] + 1;
             const s = occ.offs[ni], e = occ.offs[ni + 1];
@@ -190,14 +201,14 @@ function build(buf) {
                     // (below the run above it, or open sky); use the brighter so deep but open walls don't go black
                     // nt === lo is a crease too: the neighbour ends right under this run, e.g. under a grass block on dirt
                     const floor = nt >= lo;
-                    const lf = LA[k], lc = j > s ? LB[occ.list[j - 1]] : 0xF0;
+                    const lf = LA[k], lc = j > s ? LB[occ.list[j - 1]] : lightAbove(ni, cur);
                     const l = (Math.max(lf >> 4, lc >> 4) << 4) | Math.max(lf & 15, lc & 15);
                     emit(Math.max(nt, lo), cur, l, (floor ? 1 : 0) | (ceil ? 2 : 0));
                 }
                 cur = Math.min(cur, nb);
                 ceil = true;
             }
-            if (cur > lo) emit(lo, cur, e > s ? LB[occ.list[e - 1]] : 0xF0, ceil ? 2 : 0);
+            if (cur > lo) emit(lo, cur, e > s ? LB[occ.list[e - 1]] : lightAbove(ni, cur), ceil ? 2 : 0);
         }
 
         // top rectangles with no corner AO: key "sx,ex,top,light,rgba" -> first row
@@ -276,9 +287,16 @@ function build(buf) {
         }
 
         // ---- sides, greedy along each face line: key (lo, hi, light, ao, rgba) -> start ----
-        // drawn as their own group, see LodManager.wallMaterial, but only next to columns without data: elsewhere
-        // lowres has nothing to fill in, and drawing it over walls there shows specks where lowres is taller than LOD
-        const sideStart = counts.includes(0) ? n : undefined;
+        // Tall opaque walls go last, as their own group (see LodManager.wallMaterial), so lowres can fill in where LOD
+        // data is missing or only partly there and the walls of the hole reach deep down. Short walls stay out of it:
+        // lowres drawn over them shows specks where lowres is taller than LOD (bamboo, for example).
+        const tallWalls = [];
+        function wallQuad(dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi) {
+            if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, shade, l, aLo, aHi, aHi, aLo);
+            else if (dir === 1) quad(line, lo, s1, line, hi, s1, line, hi, s0, line, lo, s0, c, shade, l, aLo, aHi, aHi, aLo);
+            else if (dir === 2) quad(s1, lo, line + 1, s1, hi, line + 1, s0, hi, line + 1, s0, lo, line + 1, c, shade, l, aLo, aHi, aHi, aLo);
+            else quad(s0, lo, line, s0, hi, line, s1, hi, line, s1, lo, line, c, shade, l, aLo, aHi, aHi, aLo);
+        }
         for (let dir = 0; dir < 4; dir++) {
             const alongZ = dir < 2;
             const nOff = dir === 0 ? 1 : dir === 1 ? -1 : dir === 2 ? B : -B;
@@ -307,10 +325,8 @@ function build(buf) {
                         const [lo, hi, l, ao, c] = k.split(",").map(Number);
                         const s0 = st, s1 = t; // span [s0, s1) along the line
                         const wall = (lo, hi, aLo, aHi) => {
-                            if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, shade, l, aLo, aHi, aHi, aLo);
-                            else if (dir === 1) quad(line, lo, s1, line, hi, s1, line, hi, s0, line, lo, s0, c, shade, l, aLo, aHi, aHi, aLo);
-                            else if (dir === 2) quad(s1, lo, line + 1, s1, hi, line + 1, s0, hi, line + 1, s0, lo, line + 1, c, shade, l, aLo, aHi, aHi, aLo);
-                            else quad(s0, lo, line, s0, hi, line, s1, hi, line, s1, lo, line, c, shade, l, aLo, aHi, aHi, aLo);
+                            if (bottoms && hi - lo > TALL_WALL) { tallWalls.push([dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi]); return; }
+                            wallQuad(dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi);
                         };
                         // AO fades out within one block of the crease, like vanilla; stretched over a tall wall it
                         // would darken the whole wall towards its foot
@@ -324,6 +340,9 @@ function build(buf) {
                 }
             }
         }
+
+        const sideStart = tallWalls.length ? n : undefined;
+        for (const w of tallWalls) wallQuad(...w);
 
         if (!n) return null;
         return {
