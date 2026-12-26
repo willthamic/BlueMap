@@ -22,6 +22,8 @@ class CSS2DObject extends Object3D {
         this.element.appendChild(element);
 
         this.element.style.position = 'absolute';
+        // own layer, so moving it doesn't redraw its content: the blurred shadows are slow to draw in every frame
+        this.element.style.willChange = 'transform';
 
         this.anchor = new Vector2();
 
