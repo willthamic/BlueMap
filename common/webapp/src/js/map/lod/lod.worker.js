@@ -44,9 +44,9 @@ const AO = [0.25, 0.5, 0.75, 1.0];
 // a wall's foot touches two occluders in hires (the block in front below and its diagonal)
 const SIDE_AO = 0.5;
 // how much darker translucent runs 15 or more blocks deep get, see build()
+const WATER_DEEP_SHADE = 0.06;
 // opaque walls higher than this many blocks are drawn as their own group, see mesh()
 const TALL_WALL = 24;
-const WATER_DEEP_SHADE = 0.06;
 // Coarser levels have no corner AO on tops, so the dark crease at the foot of each step is put on the wall's foot
 // instead, darker than SIDE_AO to make up for the missing top part; 0.3 matched hires brightness on a stepped hill.
 // Walls are still whole blocks high there, so this needs no extra triangles for one-block steps.
@@ -175,9 +175,6 @@ function build(buf) {
             return 0;
         }
 
-        // Exposed spans of run r's side [bot, top+1) against neighbour column ni.
-        // emit(lo, hi, light, aoFlags): light of the neighbour's air there; aoFlags bit0 = neighbour solid right under
-        // the span (crease at the foot of a wall), bit1 = neighbour solid right over it (crease under an overhang).
         // light just below the lowest run of column ci (any run, water too) that reaches up to y or above, full sky if
         // none.
         // The opaque mesh doesn't see water runs, so without this a wall under water would count as open to the sky.
@@ -187,6 +184,9 @@ function build(buf) {
             return l;
         }
 
+        // Exposed spans of run r's side [bot, top+1) against neighbour column ni.
+        // emit(lo, hi, light, aoFlags): light of the neighbour's air there; aoFlags bit0 = neighbour solid right under
+        // the span (crease at the foot of a wall), bit1 = neighbour solid right over it (crease under an overhang).
         function sides(r, ni, emit) {
             const lo = Bo[r], hi = T[r] + 1;
             const s = occ.offs[ni], e = occ.offs[ni + 1];
