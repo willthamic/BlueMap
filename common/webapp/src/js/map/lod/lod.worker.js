@@ -287,9 +287,9 @@ function build(buf) {
         }
 
         // ---- sides, greedy along each face line: key (lo, hi, light, ao, rgba) -> start ----
-        // Tall opaque walls go last, as their own group (see LodManager.wallMaterial), so lowres can fill in where LOD
-        // data is missing or only partly there and the walls of the hole reach deep down. Short walls stay out of it:
-        // lowres drawn over them shows specks where lowres is taller than LOD (bamboo, for example).
+        // Tall, dim walls go last, as their own group (see LodManager.wallMaterial), so lowres can fill in where LOD data
+        // is missing or stale and the walls of the hole reach deep down in the dark. Short or sunlit walls stay out of
+        // it: lowres drawn over them shows specks where lowres is taller than LOD (bamboo, or a snowy peak's cliffs).
         const tallWalls = [];
         function wallQuad(dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi) {
             if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, shade, l, aLo, aHi, aHi, aLo);
@@ -325,7 +325,7 @@ function build(buf) {
                         const [lo, hi, l, ao, c] = k.split(",").map(Number);
                         const s0 = st, s1 = t; // span [s0, s1) along the line
                         const wall = (lo, hi, aLo, aHi) => {
-                            if (bottoms && hi - lo > TALL_WALL) { tallWalls.push([dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi]); return; }
+                            if (bottoms && hi - lo > TALL_WALL && l >> 4 < 8) { tallWalls.push([dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi]); return; }
                             wallQuad(dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi);
                         };
                         // AO fades out within one block of the crease, like vanilla; stretched over a tall wall it
