@@ -43,6 +43,8 @@ const SHADE_X = 1 - LIGHT_DIR[0] * 0.4, SHADE_Z = 1 - LIGHT_DIR[1] * 0.4;
 const AO = [0.25, 0.5, 0.75, 1.0];
 // a wall's foot touches two occluders in hires (the block in front below and its diagonal)
 const SIDE_AO = 0.5;
+// how much darker translucent runs 15 or more blocks deep get, see build()
+const WATER_DEEP_SHADE = 0.1;
 // Coarser levels have no corner AO on tops, so the dark crease at the foot of each step is put on the wall's foot
 // instead, darker than SIDE_AO to make up for the missing top part; 0.3 matched hires brightness on a stepped hill.
 // Walls are still whole blocks high there, so this needs no extra triangles for one-block steps.
@@ -96,6 +98,14 @@ function build(buf) {
         C[r] = dv.getUint32(p + 4, true);
         LA[r] = dv.getUint8(p + 8);
         LB[r] = dv.getUint8(p + 9);
+        // Deep water came out about 10% brighter than hires (shallow water matched), which made hires tiles look like
+        // darker squares in the open sea
+        const a = C[r] >>> 24;
+        if (a < 255) {
+            const k = 1 - WATER_DEEP_SHADE * Math.min(1, Math.max(0, (T[r] - Bo[r] - 3) / 12));
+            C[r] = ((a << 24) | (Math.round(((C[r] >>> 16) & 255) * k) << 16) | (Math.round(((C[r] >>> 8) & 255) * k) << 8)
+                | Math.round((C[r] & 255) * k)) >>> 0;
+        }
         // side faces: the side color with the run's own alpha
         SC[r] = ((C[r] & 0xFF000000) | ((v3 ? dv.getUint32(p + 10, true) : C[r]) & 0xFFFFFF)) >>> 0;
     }
@@ -279,7 +289,9 @@ function build(buf) {
                     if (t < S) {
                         const x = alongZ ? line : t, z = alongZ ? t : line;
                         const ci = (z + 1) * B + (x + 1), ni = ci + nOff;
-                        if (counts[ni] > 0) { // no data next door: leave the edge open instead of a wall to bedrock
+                        // no data next door: leave the edge open instead of a wall to bedrock. Water still gets its
+                        // side there, or the bed under it shows bare along the edge, looking dark and too low.
+                        if (counts[ni] > 0 || !bottoms) {
                             for (let j = set.offs[ci]; j < set.offs[ci + 1]; j++) {
                                 const r = set.list[j];
                                 const c = SC[r];
