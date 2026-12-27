@@ -80,6 +80,20 @@ Spike fixes for 26.x worlds, found on this test:
   get filled; that cut L0 from 56 MB to 15 MB.
 - Biome colors in the jar are `"#rrggbb"` strings now (water rendered black).
 
+## Who draws what
+
+Every area of the map has one owner: hires where its tiles are loaded, else LOD where the map has LOD data, else lowres.
+The server keeps the areas with LOD data as hires tiles in `lod/index.json` (`tiles`, see `LodCoverage.java`). A map from
+before that gets it from one scan of its sections in the background, without a render. The viewer reads it into a texture
+(`LodCoverage.js`), and `MapViewer.renderLodGaps` draws lowres in the other areas as normal, depth-tested terrain. Until the
+index has `tiles`, lowres only fills pixels that LOD leaves empty.
+
+A render skips tiles with missing light data and leaves their old hires tile in place, so they have no LOD either. Each
+update ends with a warning in the log that says how many tiles it kept that way and where.
+
+`views/` renders fixed views of a real map before and after a change: `run.sh` for the pictures, `compare.py` for the
+differences. Both runs need the same cache folder contents. Map data and pictures stay out of this repository.
+
 ## Next steps
 
 1. Try it on a real GPU and a phone (screenshots so far are from software rendering).

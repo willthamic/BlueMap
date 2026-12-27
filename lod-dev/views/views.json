@@ -1,0 +1,15 @@
+{
+  "gap": "world:1187:0:-138:521:0.56:0.77:0:0:perspective",
+  "gap-south": "world:1106:64:350:600:-0.7:0.95:0:0:perspective",
+  "gap-corner": "world:-300:64:1650:600:2.4:0.9:0:0:perspective",
+  "ocean": "world:1750:64:-420:400:0.3:0.8:0:0:perspective",
+  "cliffs": "world:800:100:-150:350:1.0:1.0:0:0:perspective",
+  "spawn": "world:690:64:20:300:0.4:1.0:0:0:perspective",
+  "mushrooms": "world:1150:64:-780:350:0.4:0.9:0:0:perspective",
+  "map-edge": "world:1100:64:-1300:500:0.4:0.9:0:0:perspective",
+  "horizon": "world:1100:70:620:60:0.6:1.4:0:0:perspective",
+  "far": "world:600:64:600:2600:0.4:0.6:0:0:perspective",
+  "very-far": "world:900:64:600:5500:0.4:0.9:0:0:perspective",
+  "edge-close": "world:640:62:-2000:130:-1.2:1.1:0:0:perspective",
+  "edge-close-south": "world:900:62:-1500:130:0.5:1.1:0:0:perspective"
+}
