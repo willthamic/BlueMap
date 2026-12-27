@@ -42,7 +42,11 @@ import lombok.Getter;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import static de.bluecolored.bluemap.core.map.renderstate.TileActionResolver.Action.DELETE;
 import static de.bluecolored.bluemap.core.map.renderstate.TileActionResolver.Action.RENDER;
@@ -63,6 +67,9 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
     private volatile int nextTileX, nextTileZ;
     private volatile int atWork;
     private volatile boolean completed, cancelled;
+
+    // tiles that should have been rendered but were kept as they were
+    @Getter private final Map<TileState, List<Vector2i>> keptTiles = new HashMap<>();
 
     // lazy cache of the last-updated timestamp for faster sorting
     private long regionLastUpdated = -1;
@@ -208,8 +215,14 @@ public final class WorldRegionUpdateTask implements MapRenderTask, SerializableR
                         // Chunks that exist but aren't finished (Paper saves upgraded chunks around players before
                         // lighting them) or couldn't be read keep the tile they had. Their state makes the next
                         // change to those chunks render the tile again.
-                        if (failedState != TileState.MISSING_LIGHT && failedState != TileState.CHUNK_ERROR)
+                        if (failedState != TileState.MISSING_LIGHT && failedState != TileState.CHUNK_ERROR) {
                             map.unrenderTile(tile);
+                        } else if (map.getStorage().hiresTiles().exists(tile.getX(), tile.getY())) {
+                            // without an old version it's most likely the unfinished rim around the generated world
+                            synchronized (keptTiles) {
+                                keptTiles.computeIfAbsent(failedState, s -> new ArrayList<>()).add(tile);
+                            }
+                        }
                         yield failedState;
                     }
 

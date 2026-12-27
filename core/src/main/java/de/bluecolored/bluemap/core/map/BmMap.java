@@ -133,7 +133,7 @@ public class BmMap {
         );
 
         this.lodManager = settings.isLodEnabled() ?
-                new LodManager(storage, Math.max(0, Math.min(12, settings.getLodMaxLevel()))) : null;
+                new LodManager(storage, Math.max(0, Math.min(12, settings.getLodMaxLevel())), hiresModelManager.getTileGrid()) : null;
         this.tileMetaConsumer = lodManager == null ? lowresTileManager : new TileMetaConsumer() {
             @Override
             public void set(int x, int z, Color color, int height, int blockLight) {
@@ -169,6 +169,7 @@ public class BmMap {
         long start = System.nanoTime();
 
         hiresModelManager.render(tile, tileMetaConsumer, mapSettings.isSaveHiresLayer());
+        if (lodManager != null) lodManager.setTileCovered(tile.getX(), tile.getY(), true);
 
         long end = System.nanoTime();
         long delta = end - start;
@@ -179,6 +180,7 @@ public class BmMap {
 
     public void unrenderTile(Vector2i tile) {
         hiresModelManager.unrender(tile, tileMetaConsumer);
+        if (lodManager != null) lodManager.setTileCovered(tile.getX(), tile.getY(), false);
     }
 
     public synchronized void saveDebounced() {

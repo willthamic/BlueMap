@@ -26,17 +26,23 @@ package de.bluecolored.bluemap.common.rendermanager;
 
 import com.flowpowered.math.vector.Vector2i;
 import de.bluecolored.bluemap.common.rendermanager.serialization.SerializableRenderTask;
+import de.bluecolored.bluemap.core.logger.Logger;
 import de.bluecolored.bluemap.core.map.BmMap;
+import de.bluecolored.bluemap.core.map.renderstate.TileState;
+import de.bluecolored.bluemap.core.util.Grid;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 public final class MapUpdateTask extends CombinedRenderTask implements MapRenderTask, SerializableRenderTask<MapUpdateTask, MapUpdateTask.Serialized> {
 
     @Getter private final BmMap map;
+    private final AtomicBoolean reported = new AtomicBoolean(false);
 
     public MapUpdateTask(BmMap map, Collection<Vector2i> regions, TileUpdateStrategy force) {
         this(map, Stream.concat(
@@ -52,6 +58,43 @@ public final class MapUpdateTask extends CombinedRenderTask implements MapRender
     private MapUpdateTask(BmMap map, Collection<RenderTask> tasks, int currentTaskIndex) {
         super("updating map '%s'".formatted(map.getId()), tasks, currentTaskIndex);
         this.map = map;
+    }
+
+    @Override
+    public void doWork() throws Exception {
+        super.doWork();
+        if (!hasMoreWork() && reported.compareAndSet(false, true)) reportKeptTiles();
+    }
+
+    /**
+     * Tiles that can't be rendered keep their old version. Without a word about it, a finished render looks complete.
+     */
+    private void reportKeptTiles() {
+        reportKeptTiles(TileState.MISSING_LIGHT, "their chunks have no finished light data. Load that area in-game, then it renders by itself");
+        reportKeptTiles(TileState.CHUNK_ERROR, "their chunks couldn't be read");
+    }
+
+    private void reportKeptTiles(TileState state, String reason) {
+        List<Vector2i> tiles = new ArrayList<>();
+        for (RenderTask task : getTasks()) {
+            if (!(task instanceof WorldRegionUpdateTask regionTask)) continue;
+            synchronized (regionTask.getKeptTiles()) {
+                tiles.addAll(regionTask.getKeptTiles().getOrDefault(state, List.of()));
+            }
+        }
+        if (tiles.isEmpty()) return;
+
+        Grid tileGrid = map.getHiresModelManager().getTileGrid();
+        Vector2i min = tiles.stream().reduce(Vector2i::min).orElseThrow();
+        Vector2i max = tiles.stream().reduce(Vector2i::max).orElseThrow();
+        Vector2i example = tileGrid.getCellMin(tiles.getFirst());
+        Logger.global.logWarning(("Map '%s' is updated, but %d tiles were kept as they were, because %s. " +
+                "They are between x:%d, z:%d and x:%d, z:%d, for example at x:%d, z:%d.").formatted(
+                map.getId(), tiles.size(), reason,
+                tileGrid.getCellMinX(min.getX()), tileGrid.getCellMinY(min.getY()),
+                tileGrid.getCellMaxX(max.getX()), tileGrid.getCellMaxY(max.getY()),
+                example.getX(), example.getY()
+        ));
     }
 
     @Override

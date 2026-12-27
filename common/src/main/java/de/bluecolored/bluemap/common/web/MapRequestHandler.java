@@ -52,7 +52,10 @@ public class MapRequestHandler extends RoutingRequestHandler implements Closeabl
         if (useSSE) {
             map.getHiresModelManager().addTileUpdateListener(tile -> onTileUpdate(tile, 0));
             map.getLowresTileManager().addTileUpdateListener(this::onTileUpdate);
-            if (map.getLodManager() != null) map.getLodManager().addSectionUpdateListener(this::onLodSectionUpdate);
+            if (map.getLodManager() != null) {
+                map.getLodManager().addSectionUpdateListener(this::onLodSectionUpdate);
+                map.getLodManager().addCoverageUpdateListener(() -> sse.broadcast("lod-coverage", "{}"));
+            }
         }
     }
 
