@@ -79,6 +79,17 @@ vec2 posToMetaUV(vec2 pos) {
 	return vec2(pos.x / textureSize.x, pos.y / textureSize.y + 0.5);
 }
 
+#ifdef LOD_GAPS
+uniform TileMap lodTileMap;
+
+// whether LOD has data at this point (see LodCoverage); beyond the texture's edge, far away, it counts as covered
+bool lodCovers(vec2 xz) {
+	vec2 tile = floor((xz - lodTileMap.translate) / lodTileMap.scale) - lodTileMap.pos + lodTileMap.size * 0.5;
+	if (any(lessThan(tile, vec2(0.0))) || any(greaterThanEqual(tile, vec2(lodTileMap.size)))) return true;
+	return texture(lodTileMap.map, (tile + 0.5) / lodTileMap.size).r > 0.5;
+}
+#endif
+
 vec3 adjustColor(vec3 color) {
 	return vec3(color * max(sunlightStrength * sunlightStrength, ambientLight));
 }
@@ -89,6 +100,11 @@ void main() {
 	
 	vec4 color = texture(textureImage, posToColorUV(vPosition.xz));
 	if (distance < 800.0 && color.a == 0.0) discard;
+#ifdef LOD_GAPS
+	// only the terrain of areas without LOD data, see MapViewer.renderLodGaps
+	// Coarser levels average height and color over the void too at the edge of the map, that would show as a dark line.
+	if (color.a < 0.99 || lodCovers(vWorldPosition.xz)) discard;
+#endif
 	
 	// blend out lowres if too close
 	if (lod > 1.0 && vDistance < 10.0 * lodScale * lod) discard;

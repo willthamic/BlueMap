@@ -22,7 +22,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-import {Color, EqualStencilFunc, PerspectiveCamera, Raycaster, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer} from "three";
+import {Color, NotEqualStencilFunc, PerspectiveCamera, Raycaster, ReplaceStencilOp, Scene, ShaderMaterial, Vector2, Vector3, WebGLRenderer} from "three";
 import {Map} from "./map/Map";
 import {SkyboxScene} from "./skybox/SkyboxScene";
 import {ControlsManager} from "./controls/ControlsManager";
@@ -67,6 +67,16 @@ export class MapViewer {
 					value: {
 						map: null,
 						size: TileManager.tileMapSize,
+						scale: new Vector2(1, 1),
+						translate: new Vector2(),
+						pos: new Vector2(),
+					}
+				},
+				// where the map has 3D LOD data, see LodCoverage
+				lodTileMap: {
+					value: {
+						map: null,
+						size: 1,
 						scale: new Vector2(1, 1),
 						translate: new Vector2(),
 						pos: new Vector2(),
@@ -376,11 +386,14 @@ export class MapViewer {
 			}
 			this.camera.updateProjectionMatrix();
 
-			// 3D LOD replaces lowres in the perspective and free-flight views. LOD marks the pixels it draws in the
-			// stencil buffer and the finest lowres level, drawn after it, skips those, so lowres fills in exactly where
-			// LOD has no data. Coarser lowres levels are drawn before LOD and simply drawn over. One far plane for
-			// lowres, LOD, hires and markers keeps their depth comparable; the logarithmic depth buffer has the
-			// precision for it.
+			// 3D LOD replaces lowres in the perspective and free-flight views. Each area of the map has one owner: hires
+			// where its tiles are loaded, else LOD where it has data (see LodCoverage), else lowres. LOD and lowres
+			// skip hires tiles, lowres is drawn as terrain only where LOD has no data, and the depth test does the rest
+			// (see renderLodGaps).
+			// While LOD sections load, lowres stands in for them: LOD marks the pixels it draws in the stencil buffer and
+			// the finest lowres level, drawn after it, skips those. Coarser lowres levels are drawn before LOD and simply
+			// drawn over. One far plane for lowres, LOD, hires and markers keeps their depth comparable; the logarithmic
+			// depth buffer has the precision for it.
 			const useLod = this.map.lodManager && this.camera.ortho === 0 && !this.lodDisabled;
 			if (useLod) {
 				this.camera.far = 1000000;
@@ -389,6 +402,8 @@ export class MapViewer {
 			let lodDrawn = false;
 			const drawLod = () => {
 				perf?.begin("lodUpdate");
+				this.map.lodManager.coverage.update(this.rawUniforms.lodTileMap.value,
+					this.camera.position.x + sX, this.camera.position.z + sZ, sX, sZ);
 				// same condition as in the LOD shader
 				const isCovered = this.controlsManager.distance < 1000 ? this.map.isCoveredByHires : undefined;
 				this.map.lodManager.update(this.camera, sX, sZ, this.renderer.domElement.clientHeight, isCovered,
@@ -416,12 +431,12 @@ export class MapViewer {
 					if (i === 0 && useLod) drawLod();
 
 					this.renderer.render(this.map.lowresTileManager[i].sceneParent, this.camera);
-					if (i === 0 && useLod) this.renderLowresOverLod(this.map.lowresTileManager[i]);
 
 					if (i !== 0) this.renderer.clearDepth(); // clear depth-buffer for all lowres except the highest
 				}
 			}
 			if (useLod && !lodDrawn) drawLod();
+			if (useLod) this.renderLodGaps(sX, sZ);
 			perf?.end();
 
 			if (!useLod) this.camera.far = cameraFar; // reset far clipping
@@ -511,33 +526,60 @@ export class MapViewer {
 	}
 
 	/**
-	 * Draws the finest lowres level once more on the pixels of LOD walls, but only where lowres is clearly closer to
-	 * the camera. Where LOD has no data, the walls around the hole reach deep down; without this they keep lowres out
-	 * of the hole and show as black strips. Pushed back a little, lowres still loses against LOD cliffs at its place.
+	 * Draws lowres in the areas where the map has no LOD data. It is depth-tested against LOD like any other terrain, so it
+	 * hides what LOD shows below the ground at the edge of its data. Finer levels go first and mark their pixels, for
+	 * coarser ones to only add what is missing.
+	 * @param shiftX {number} see render()
+	 * @param shiftZ {number}
 	 */
-	renderLowresOverLod(tileManager) {
-		const swapped = [];
-		tileManager.scene.traverse(object => {
-			if (!object.isMesh || object.userData.tileType !== "lowres") return;
-			const material = object.material;
-			object.userData.pushbackMaterial ??= new ShaderMaterial({
-				uniforms: material.uniforms,
-				vertexShader: material.vertexShader,
-				fragmentShader: material.fragmentShader,
-				defines: {LOD_PUSHBACK: "0.02"},
-				depthWrite: true,
-				depthTest: true,
-				vertexColors: true,
-				side: material.side,
-				stencilWrite: true,
-				stencilRef: 2,
-				stencilFunc: EqualStencilFunc,
+	renderLodGaps(shiftX, shiftZ) {
+		const {coverage, shown} = this.map.lodManager;
+		if (!coverage.known || !shown.size) return;
+
+		for (const [i, tileManager] of this.map.lowresTileManager.entries()) {
+			const isCoarsest = i === this.map.lowresTileManager.length - 1;
+			if (!isCoarsest && this.controlsManager.distance >= 1000 * Math.pow(this.map.data.lowres.lodFactor, i + 1)) continue;
+
+			const swapped = [], hidden = [];
+			tileManager.scene.traverse(object => {
+				if (!object.isMesh || object.userData.tileType !== "lowres") return;
+				const data = object.userData, material = object.material;
+				if (data.coverageVersion !== coverage.version) {
+					const minX = object.position.x, minZ = object.position.z;
+					const tileSize = this.map.data.lowres.tileSize;
+					data.coverageVersion = coverage.version;
+					// its mesh reaches one pixel further, see LowresTileLoader
+					data.hasLodGaps = !coverage.covers(minX, minZ, minX + (tileSize.x + 1) * object.scale.x, minZ + (tileSize.z + 1) * object.scale.z);
+				}
+				if (!data.hasLodGaps) {
+					if (object.visible) hidden.push(object);
+					object.visible = false;
+					return;
+				}
+				data.gapMaterial ??= new ShaderMaterial({
+					uniforms: material.uniforms,
+					vertexShader: material.vertexShader,
+					fragmentShader: material.fragmentShader,
+					defines: {LOD_GAPS: 1},
+					depthWrite: true,
+					depthTest: true,
+					vertexColors: true,
+					side: material.side,
+					stencilWrite: true,
+					stencilRef: 2,
+					stencilFunc: NotEqualStencilFunc,
+					stencilZPass: ReplaceStencilOp,
+				});
+				object.material = data.gapMaterial;
+				swapped.push([object, material]);
 			});
-			object.material = object.userData.pushbackMaterial;
-			swapped.push([object, material]);
-		});
-		if (swapped.length) this.renderer.render(tileManager.sceneParent, this.camera);
-		for (const [object, material] of swapped) object.material = material;
+			if (swapped.length) {
+				tileManager.scene.position.set(-shiftX, tileManager.scene.position.y, -shiftZ);
+				this.renderer.render(tileManager.sceneParent, this.camera);
+			}
+			for (const [object, material] of swapped) object.material = material;
+			for (const object of hidden) object.visible = true;
+		}
 	}
 
 	/**

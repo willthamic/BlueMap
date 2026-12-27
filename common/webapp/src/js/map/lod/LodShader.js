@@ -74,9 +74,12 @@ const QUAD_FADE = `
 
 // Whether a loaded hires tile covers this point. Sampled at the tile's texel center: between texels the filtered
 // value lets LOD water through along the edge of the hires area, drawn over hires water as lighter dashes.
+// Sides right on the edge of a tile go with the block they belong to, a bit behind them. On the edge itself, rounding
+// would decide per pixel. The derivatives need to be taken before any discard.
 const HIRES_COVERS = `
-bool hiresCovers(vec2 xz) {
-	vec2 tile = floor((xz - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos + hiresTileMap.size * 0.5);
+bool hiresCovers(vec3 position, vec3 dx, vec3 dy) {
+	vec3 normal = normalize(cross(dx, dy)) * (gl_FrontFacing ? 1.0 : -1.0);
+	vec2 tile = floor((position.xz - normal.xz * 0.05 - hiresTileMap.translate) / hiresTileMap.scale - hiresTileMap.pos + hiresTileMap.size * 0.5);
 	return texture(hiresTileMap.map, (tile + 0.5) / hiresTileMap.size).r > 0.75;
 }
 `;
@@ -123,9 +126,10 @@ void main() {
 #ifndef LIQUID_SURFACE
 	vec3 worldPerPx = fwidth(vWorldPosition);
 #endif
+	vec3 dx = dFdx(vWorldPosition), dy = dFdy(vWorldPosition);
 ${QUAD_FADE}
 	// hires tiles take over where they are loaded
-	if (distance < 1000.0 && hiresCovers(vWorldPosition.xz)) discard;
+	if (distance < 1000.0 && hiresCovers(vWorldPosition, dx, dy)) discard;
 
 	// same light model as the hires shader
 	float light = mix(vLight.y, max(vLight.x, vLight.y), sunlightStrength);
@@ -176,8 +180,9 @@ varying vec3 vWorldPosition;
 ${QUAD_FADE_PARS}
 ${HIRES_COVERS}
 void main() {
+	vec3 dx = dFdx(vWorldPosition), dy = dFdy(vWorldPosition);
 ${QUAD_FADE}
-	if (distance < 1000.0 && hiresCovers(vWorldPosition.xz)) discard;
+	if (distance < 1000.0 && hiresCovers(vWorldPosition, dx, dy)) discard;
 
 	// tops get x/z, sides (one of x or z is constant there) get a mix with y
 	vec2 uv = vWorldPosition.xz + vWorldPosition.y;

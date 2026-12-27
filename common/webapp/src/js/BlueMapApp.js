@@ -453,6 +453,8 @@ export class BlueMapApp {
             map.lodManager?.reloadSection(parsed.level, parsed.x, parsed.z);
         });
 
+        this.mapEventSource.addEventListener("lod-coverage", () => map.lodManager?.reloadCoverage());
+
         this.mapEventSource.addEventListener("player", ({ data }) => {
             this.playerMarkerManager.updateFromData(JSON.parse(data));
         });

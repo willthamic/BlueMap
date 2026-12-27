@@ -43,17 +43,19 @@ const SHADE_X = 1 - LIGHT_DIR[0] * 0.4, SHADE_Z = 1 - LIGHT_DIR[1] * 0.4;
 const AO = [0.25, 0.5, 0.75, 1.0];
 // a wall's foot touches two occluders in hires (the block in front below and its diagonal)
 const SIDE_AO = 0.5;
+// full sky light, no block light
+const SKY_LIT = 0xF0;
+// how many blocks of a side at the edge of the data have the color of the blocks at the top, see edgeSide()
+const EDGE_SOIL = 4;
 // how much darker translucent runs 15 or more blocks deep get, see build()
 const WATER_DEEP_SHADE = 0.06;
-// opaque walls higher than this many blocks are drawn as their own group, see mesh()
-const TALL_WALL = 24;
 // Coarser levels have no corner AO on tops, so the dark crease at the foot of each step is put on the wall's foot
 // instead, darker than SIDE_AO to make up for the missing top part; 0.3 matched hires brightness on a stepped hill.
 // Walls are still whole blocks high there, so this needs no extra triangles for one-block steps.
 const COARSE_SIDE_AO = 0.3;
 
 self.onmessage = async (e) => {
-    const { id, url, revalidate } = e.data;
+    const { id, url, revalidate, closeEdges } = e.data;
     try {
         // the webserver lets browsers cache map files for a day, so check with it once per session, like the tiles
         const res = await fetch(url, { cache: revalidate ? "no-cache" : "default" });
@@ -69,7 +71,7 @@ self.onmessage = async (e) => {
         if (head[0] === 0x1f && head[1] === 0x8b) {
             data = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
         }
-        const { opaque, water } = build(data);
+        const { opaque, water } = build(data, closeEdges);
         const transfer = [];
         for (const m of [opaque, water]) if (m) transfer.push(m.pos.buffer, m.col.buffer);
         self.postMessage({ id, ok: true, opaque, water, bytes }, transfer);
@@ -78,7 +80,12 @@ self.onmessage = async (e) => {
     }
 };
 
-function build(buf) {
+/**
+ * @param closeEdges whether to draw opaque sides where there is no data next door. Only good if lowres is drawn there as
+ *      terrain that hides them, see LodCoverage.known. Water always has its sides there, or the bed under it shows bare
+ *      along the edge, looking dark and too low.
+ */
+function build(buf, closeEdges) {
     const dv = new DataView(buf);
     const counts = new Uint8Array(buf, 16, B * B);
     const offs = new Uint32Array(B * B + 1);
@@ -110,6 +117,22 @@ function build(buf) {
         }
         // side faces: the side color with the run's own alpha
         SC[r] = ((C[r] & 0xFF000000) | ((v3 ? dv.getUint32(p + 10, true) : C[r]) & 0xFFFFFF)) >>> 0;
+    }
+
+    // color of the ground deeper down: the average of the lowest runs in this section, one for all, so a cut through it
+    // has no stripes
+    let groundColor = 0;
+    if (closeEdges) {
+        let count = 0, red = 0, green = 0, blue = 0;
+        for (let ci = 0; ci < B * B; ci++) {
+            const c = SC[offs[ci + 1] - 1];
+            if (!counts[ci] || c >>> 24 < 255) continue;
+            count++;
+            red += c & 255;
+            green += (c >>> 8) & 255;
+            blue += (c >>> 16) & 255;
+        }
+        if (count) groundColor = (0xFF000000 | (Math.round(blue / count) << 16) | (Math.round(green / count) << 8) | Math.round(red / count)) >>> 0;
     }
 
     // a run set: per bordered column, the indices of its runs that pass the filter, top-down
@@ -211,6 +234,16 @@ function build(buf) {
             if (cur > lo) emit(lo, cur, e > s ? LB[occ.list[e - 1]] : lightAbove(ni, cur), ceil ? 2 : 0);
         }
 
+        // Side of run r where there is no data next door, with the run above it or -1. Dark gaps above it, caves, are
+        // closed as well, so the edge of the data is a solid cut and nobody looks into the ground from outside.
+        // A run only knows the color of its top blocks, so further down it gets the color of the ground.
+        function edgeSide(r, above, emit) {
+            const lo = Bo[r], hi = T[r] + 1, soil = Math.max(lo, hi - EDGE_SOIL);
+            emit(soil, hi, SKY_LIT, 0, SC[r]);
+            if (soil > lo) emit(lo, soil, SKY_LIT, 0, groundColor || SC[r]);
+            if (above >= 0 && Bo[above] > hi && LA[r] >> 4 === 0) emit(hi, Bo[above], SKY_LIT, 0, groundColor || SC[r]);
+        }
+
         // top rectangles with no corner AO: key "sx,ex,top,light,rgba" -> first row
         let rects = new Map(), rowRects = new Map();
         function flushTops(done, z1) {
@@ -287,10 +320,6 @@ function build(buf) {
         }
 
         // ---- sides, greedy along each face line: key (lo, hi, light, ao, rgba) -> start ----
-        // Tall, dim walls go last, as their own group (see LodManager.wallMaterial), so lowres can fill in where LOD data
-        // is missing or stale and the walls of the hole reach deep down in the dark. Short or sunlit walls stay out of
-        // it: lowres drawn over them shows specks where lowres is taller than LOD (bamboo, or a snowy peak's cliffs).
-        const tallWalls = [];
         function wallQuad(dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi) {
             if (dir === 0) quad(line + 1, lo, s0, line + 1, hi, s0, line + 1, hi, s1, line + 1, lo, s1, c, shade, l, aLo, aHi, aHi, aLo);
             else if (dir === 1) quad(line, lo, s1, line, hi, s1, line, hi, s0, line, lo, s0, c, shade, l, aLo, aHi, aHi, aLo);
@@ -300,6 +329,7 @@ function build(buf) {
         for (let dir = 0; dir < 4; dir++) {
             const alongZ = dir < 2;
             const nOff = dir === 0 ? 1 : dir === 1 ? -1 : dir === 2 ? B : -B;
+            const nSide = dir % 2 ? -1 : 1;
             const shade = alongZ ? SHADE_X : SHADE_Z;
             for (let line = 0; line < S; line++) {
                 let open = new Map();
@@ -308,16 +338,22 @@ function build(buf) {
                     if (t < S) {
                         const x = alongZ ? line : t, z = alongZ ? t : line;
                         const ci = (z + 1) * B + (x + 1), ni = ci + nOff;
-                        // no data next door: leave the edge open instead of a wall to bedrock. Water still gets its
-                        // side there, or the bed under it shows bare along the edge, looking dark and too low.
-                        if (counts[ni] > 0 || !bottoms) {
-                            for (let j = set.offs[ci]; j < set.offs[ci + 1]; j++) {
-                                const r = set.list[j];
-                                const c = SC[r];
-                                sides(r, ni, (lo, hi, l, ao) => {
-                                    const k = `${lo},${hi},${l},${ao},${c}`;
-                                    if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, t);
-                                });
+                        for (let j = set.offs[ci]; j < set.offs[ci + 1]; j++) {
+                            const r = set.list[j];
+                            const c = SC[r];
+                            const emit = (lo, hi, l, ao, color = c) => {
+                                const k = `${lo},${hi},${l},${ao},${color}`;
+                                if (open.has(k)) { next.set(k, open.get(k)); open.delete(k); } else next.set(k, t);
+                            };
+                            if (counts[ni] > 0 || !bottoms) sides(r, ni, emit);
+                            else if (closeEdges) {
+                                edgeSide(r, j > set.offs[ci] ? set.list[j - 1] : -1, emit);
+                                // Through the water one can look past the edge from inside as well. The bed goes up to the
+                                // surface there, so it seems to continue.
+                                const water = r - 1;
+                                if (water >= offs[ci] && C[water] >>> 24 < 255 && Bo[water] <= T[r] + 1) {
+                                    wallQuad(dir ^ 1, line + nSide, t, t + 1, T[r] + 1, T[water] + 1, C[r], SHADE_TOP, LA[r], 1, 1);
+                                }
                             }
                         }
                     }
@@ -325,7 +361,6 @@ function build(buf) {
                         const [lo, hi, l, ao, c] = k.split(",").map(Number);
                         const s0 = st, s1 = t; // span [s0, s1) along the line
                         const wall = (lo, hi, aLo, aHi) => {
-                            if (bottoms && hi - lo > TALL_WALL && l >> 4 < 8) { tallWalls.push([dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi]); return; }
                             wallQuad(dir, line, s0, s1, lo, hi, c, shade, l, aLo, aHi);
                         };
                         // AO fades out within one block of the crease, like vanilla; stretched over a tall wall it
@@ -341,13 +376,10 @@ function build(buf) {
             }
         }
 
-        const sideStart = tallWalls.length ? n : undefined;
-        for (const w of tallWalls) wallQuad(...w);
-
         if (!n) return null;
         return {
             pos: pos.slice(0, n * 16), col: col.slice(0, n * 16),
-            quads: n, sideStart, minY, maxY,
+            quads: n, minY, maxY,
         };
     }
 }

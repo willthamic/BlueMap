@@ -58,11 +58,6 @@ void main() {
 	
 	vec4 worldPos = modelMatrix * vec4(vPosition, 1);
 	vec4 viewPos = viewMatrix * worldPos;
-#ifdef LOD_PUSHBACK
-	// moved away from the camera along its view ray, so it stays on the same pixel but loses the depth test against
-	// LOD terrain at about the same place; see MapViewer.render
-	viewPos.xyz *= 1.0 + LOD_PUSHBACK;
-#endif
 	
 	vWorldPosition = worldPos.xyz;
 	vDistance = -viewPos.z;

@@ -40,6 +40,7 @@ import {
 	Vector4
 } from "three";
 import {pathFromCoords} from "../../util/Utils";
+import {LodCoverage} from "./LodCoverage";
 import {LOD_FRAGMENT_SHADER, LOD_VERTEX_SHADER, LOD_WATER_FRAGMENT_SHADER} from "./LodShader";
 
 const WORKER_COUNT = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
@@ -147,21 +148,13 @@ export class LodManager {
 			side: FrontSide,
 			depthWrite: true,
 			depthTest: true,
-			// marks drawn pixels, so lowres only fills in where there is no LOD (see MapViewer.render)
+			// marks drawn pixels, so lowres fills in where sections are still loading (see MapViewer.render)
 			stencilWrite: true,
 			stencilRef: 1,
 			stencilFunc: AlwaysStencilFunc,
 			stencilZPass: ReplaceStencilOp,
 		});
 		this.fadeMaterial = this.createFadeMaterial(this.material);
-		// walls mark the stencil with 2 instead: where LOD has no data, the walls around the hole reach deep down, and
-		// lowres in front of them is still drawn (see MapViewer.renderLowresOverLod)
-		this.wallMaterial = this.material.clone();
-		this.wallMaterial.uniforms = this.material.uniforms;
-		this.wallMaterial.stencilRef = 2;
-		this.wallFadeMaterial = this.createFadeMaterial(this.wallMaterial);
-		this.opaqueMaterials = [this.material, this.wallMaterial];
-		this.opaqueFadeMaterials = [this.fadeMaterial, this.wallFadeMaterial];
 
 		// translucent runs, drawn after hires
 		this.waterScene = new Scene();
@@ -184,6 +177,8 @@ export class LodManager {
 		});
 		this.waterFadeMaterial = this.createFadeMaterial(this.waterMaterial);
 
+		/** where this map has LOD data, see MapViewer.render */
+		this.coverage = new LodCoverage();
 		this.sectionSize = 64;
 		this.roots = [];
 		this.exists = new Set();
@@ -308,9 +303,8 @@ export class LodManager {
 	 * @returns {Promise<void>}
 	 */
 	async load() {
-		const res = await fetch(this.dataUrl + "/index.json", {cache: "no-cache"});
-		if (!res.ok) throw new Error(`Failed to load the LOD index (${res.status})`);
-		const index = await res.json();
+		const index = await this.fetchIndex();
+		this.coverage.read(index.tiles);
 
 		this.sectionSize = index.section;
 		let maxLevel = -1;
@@ -322,6 +316,28 @@ export class LodManager {
 			this.roots = index.levels.find(l => l.level === maxLevel).sections.map(([x, z]) => this.node(maxLevel, x, z));
 		}
 		this.loaded = true;
+	}
+
+	async fetchIndex() {
+		const res = await fetch(this.dataUrl + "/index.json", {cache: "no-cache"});
+		if (!res.ok) throw new Error(`Failed to load the LOD index (${res.status})`);
+		return res.json();
+	}
+
+	/**
+	 * The server saved which tiles have LOD data. Several of these in a row, during a render, load it once.
+	 */
+	reloadCoverage() {
+		if (this.coverageTimeout) return;
+		this.coverageTimeout = setTimeout(async () => {
+			this.coverageTimeout = null;
+			try {
+				this.coverage.read((await this.fetchIndex()).tiles);
+				this.onChange();
+			} catch (error) {
+				console.warn("Failed to update where the map has LOD data:", error);
+			}
+		}, 3000);
 	}
 
 	onWorkerMessage = event => {
@@ -564,7 +580,7 @@ export class LodManager {
 			}
 			if (section.mesh) {
 				section.mesh.visible = visible;
-				section.mesh.material = full ? this.opaqueMaterials : this.opaqueFadeMaterials;
+				section.mesh.material = full ? this.material : this.fadeMaterial;
 			}
 			if (section.waterMesh) {
 				section.waterMesh.visible = visible;
@@ -600,7 +616,7 @@ export class LodManager {
 			this.pending.set(id, {key, href});
 			this.inflight++;
 			const revalidate = this.revalidatedUrls ? !this.revalidatedUrls.has(href) : false;
-			this.workers[id % this.workers.length].postMessage({id, url: href, revalidate});
+			this.workers[id % this.workers.length].postMessage({id, url: href, revalidate, closeEdges: this.coverage.known});
 		}
 	}
 
@@ -619,7 +635,7 @@ export class LodManager {
 			// a reloaded section takes over its old meshes' visibility, so it doesn't blink for a frame
 			const wasVisible = !!(section.mesh?.visible || section.waterMesh?.visible);
 			this.dropMeshes(section);
-			if (result.opaque) section.mesh = this.createMesh(section, result.opaque, this.opaqueMaterials, this.scene);
+			if (result.opaque) section.mesh = this.createMesh(section, result.opaque, this.material, this.scene);
 			if (result.water) section.waterMesh = this.createMesh(section, result.water, this.waterMaterial, this.waterScene);
 			if (section.mesh) section.mesh.visible = wasVisible;
 			if (section.waterMesh) section.waterMesh.visible = wasVisible;
@@ -636,12 +652,6 @@ export class LodManager {
 		geometry.setAttribute("lodColor", new BufferAttribute(data.col, 4, true));
 		geometry.setIndex(quadIndex(data.quads));
 		geometry.setDrawRange(0, data.quads * 6);
-		if (data.sideStart !== undefined) {
-			geometry.addGroup(0, data.sideStart * 6, 0);
-			geometry.addGroup(data.sideStart * 6, (data.quads - data.sideStart) * 6, 1);
-		} else {
-			geometry.addGroup(0, data.quads * 6, 0);
-		}
 		const S = this.sectionSize;
 		geometry.boundingBox = new Box3(new Vector3(0, data.minY, 0), new Vector3(S, data.maxY, S));
 		geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new Sphere());
@@ -754,11 +764,11 @@ export class LodManager {
 	dispose() {
 		for (const [key, section] of [...this.sections.entries()]) this.removeSection(key, section);
 		for (const worker of this.workers) worker.terminate();
+		clearTimeout(this.coverageTimeout);
+		this.coverage.dispose();
 		this.workers = [];
 		this.material.dispose();
 		this.fadeMaterial.dispose();
-		this.wallMaterial.dispose();
-		this.wallFadeMaterial.dispose();
 		this.waterMaterial.dispose();
 		this.waterFadeMaterial.dispose();
 	}
